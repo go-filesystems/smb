@@ -41,6 +41,8 @@ type ClientOptions struct {
 	// AllowUnencrypted turns OFF the requirement that every message after the
 	// authentication is encrypted. Signing stays required either way.
 	AllowUnencrypted bool
+
+	ciphers []uint16 // test seam (export_test.go): the ciphers to offer
 }
 
 const (
@@ -453,6 +455,9 @@ func (c *ClientConn) negotiate(ctx context.Context) error {
 	rand.Read(salt)
 	ciphers := []uint16{cipherAES128GCM, cipherAES128CCM, cipherAES256GCM, cipherAES256CCM}
 	signs := []uint16{signIDAESGMAC, signIDAESCMAC}
+	if c.o.ciphers != nil {
+		ciphers = c.o.ciphers
+	}
 	ctxs, n := clContexts(salt, ciphers, signs)
 	req := clNegotiateRequest([]uint16{dialect311}, signingEnabled|signingRequired, capLargeMTU|capEncryption, guid, ctxs, n)
 	pre := preauthStart()
