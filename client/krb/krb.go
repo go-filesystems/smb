@@ -18,6 +18,7 @@ import (
 	"encoding/asn1"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"strings"
@@ -124,33 +125,14 @@ func loadCCache(path string) (cc *credentials.CCache, err error) {
 		return nil, fmt.Errorf("krb: %w", err)
 	}
 	defer f.Close()
-	st, err := f.Stat()
+	b, err := io.ReadAll(io.LimitReader(f, maxCCache+1))
 	if err != nil {
-		return nil, fmt.Errorf("krb: %w", err)
-	}
-	if st.Size() > maxCCache {
-		return nil, fmt.Errorf("krb: credential cache %s is larger than %d bytes", path, maxCCache)
-	}
-	b := make([]byte, st.Size())
-	if _, err := readFull(f, b); err != nil {
 		return nil, fmt.Errorf("krb: credential cache %s: %w", path, err)
 	}
-	return ParseCCache(b)
-}
-
-func readFull(f *os.File, b []byte) (int, error) {
-	n := 0
-	for n < len(b) {
-		m, err := f.Read(b[n:])
-		n += m
-		if err != nil {
-			if n == len(b) {
-				return n, nil
-			}
-			return n, err
-		}
+	if len(b) > maxCCache {
+		return nil, fmt.Errorf("krb: credential cache %s is larger than %d bytes", path, maxCCache)
 	}
-	return n, nil
+	return ParseCCache(b)
 }
 
 // ParseCCache parses the bytes of a credential cache without ever panicking.

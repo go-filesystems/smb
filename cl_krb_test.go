@@ -253,6 +253,7 @@ func dialGSS(t *testing.T, r *krbRig, g fssmb.GSSInitiator) (*fssmb.ClientConn, 
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { nc.Close() })
 	c, err := fssmb.ClientDial(ctx10(t), nc, fssmb.ClientOptions{GSS: g, Host: krbHost, AllowUnencrypted: true})
 	if err != nil {
 		nc.Close()
