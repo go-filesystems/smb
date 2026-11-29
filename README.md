@@ -234,20 +234,48 @@ throwaway harness (not in this repository: it is a measuring tool, with no
 guard tests) against Samba 4.22 in a container, `smb encrypt = required`:
 dialect 0x311, AES-128-GCM, AES-128-GMAC signing interoperate.
 
-| One round, Samba 4.22, encrypted | go-smb2 (v0.19.0) | own engine |
+Measured 2026-11-29 07:18-07:23 CET at commit `f175693` (go-smb2 v0.1.1, smb
+v0.20.1), SMB 3.1.1, AES-128-GCM, signing AES-128-GMAC, encryption required.
+Method: bare-metal host (Ryzen 9 7950X, Zen 4, Linux 6.8), **Samba 4.19.5 run as
+an unprivileged user on loopback** (the host has no LXD or Docker we may use, so
+this is not the 4.22 of the earlier runs), server pinned to cores 2-3, client
+pinned with `taskset -c 13` and `GOMAXPROCS=1`, Go 1.27.4 cross-compiled
+binary. Per round the three sessions run in the order A, B, A' and then
+reversed (A' is a second go-smb2 session: its gap to A is the noise floor).
+6 kept rounds of 7 (one discarded: host load above the limit at its end); 1-min
+load at round start 1.7-4.0 (our own server and client account for about 1.5 of
+it), limit 4. The cases are: read and write of a 256 MiB file, `du` over 100,000
+files in 1,000 directories, create 5,000 files of 4 KiB, read them back. Median
+of 6 (min-max); allocations are `runtime.MemStats` deltas of the median round.
+
+| Case (median, min-max) | go-smb2 | go-smb2 (A/A) | own engine | own vs go-smb2 |
+|---|---|---|---|---|
+| read 256 MiB | 208 ms (193-229) | 198 ms (173-224) | 149 ms (125-185) | 1.4x faster |
+| write 256 MiB | 226 ms (213-236) | 201 ms (194-212) | 271 ms (240-273) | **1.2-1.35x slower** |
+| `du`, 100k files | 1.67 s (1.58-1.74) | 1.65 s (1.61-1.75) | 1.24 s (1.21-1.29) | 1.35x faster |
+| create 5,000 small files | 7.44 s (7.34-7.49) | 7.43 s (7.36-7.48) | 6.93 s (6.86-7.01) | 7% faster |
+| read 5,000 small files | 1.42 s (1.36-1.51) | 1.41 s (1.38-1.56) | 3.18 s (2.86-3.30) | **2.2x slower** |
+
+| Allocations (median round) | go-smb2 mallocs / bytes | own engine mallocs / bytes |
 |---|---|---|
-| `du`, 100k files: mallocs | 257090 | 175078 |
-| `du`, 100k files: time (host loaded, indicative) | 8.9 s | 6.1 s |
-| read 256 MiB: mallocs | 1057 | 997 |
-| read 256 MiB: time (host loaded, indicative) | 0.58 s | 0.35 s |
+| read 256 MiB | 1,059 / 3.3 MB | 756 / 269.5 MB |
+| write 256 MiB | 1,558 / 0.13 MB | 232 / 806.1 MB |
+| `du`, 100k files | 256,057 / 39.4 MB | 139,045 / 43.9 MB |
+| create 5,000 small files | 134,751 / 9.8 MB | 74,762 / 28.3 MB |
+| read 5,000 small files | 159,751 / 59.1 MB | 424,751 / 97.7 MB |
+
+The own engine makes fewer allocations and is faster on a large read, on `du`
+and (slightly) on small creates; it is **slower on a large write** (its
+`WriteFile` is one round trip at a time and allocates about three times the
+data) and **more than twice as slow on small reads**, with 2.7 times the
+mallocs, and it allocates the whole file's size on a large read where go-smb2
+allocates 3 MB. Those three are open defects of the engine, so it does not
+replace go-smb2 yet.
 
 Reads are pipelined: `io.Copy` reaches `WriteTo`, which keeps four READs of up
 to MaxReadSize in flight on the granted credits, and frames, plain messages and
 pending slots are pooled (the earlier sequential version made one synchronous
-round trip per 8 KiB `io.Discard` read, 360 k mallocs). The read row is 3
-interleaved rounds at host load about 9, so times are indicative (re-measurement
-deferred: host load 34-41 on 2026-11-27 17:05); the `du` rows
-are from the earlier run and were not repeated. `client` still uses go-smb2.
+round trip per 8 KiB `io.Discard` read, 360 k mallocs). `client` still uses go-smb2.
 The server's final SESSION_SETUP response must carry its mechListMIC (RFC 4178
 section 5): a stripped one is refused. Frames are bounded by
 the negotiated size, credits, interim responses, directory entries and idle
