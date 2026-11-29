@@ -77,8 +77,8 @@ func TestEnginesAgreeThroughTheAdapters(t *testing.T) {
 			if fi, err := m.statfs(ctx, ""); err != nil || fi.Total == 0 {
 				t.Errorf("statfs: %+v, %v", fi, err)
 			}
-			if _, err := m.statfs(ctx, "missing"); err == nil {
-				t.Error("statfs of a missing path succeeded")
+			if _, err := m.statfs(ctx, "missing"); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("statfs of a missing path: %v", err)
 			}
 			if n, dir, err := m.stat(ctx, "f"); err != nil || n != 5 || dir {
 				t.Errorf("stat f: %d %v %v", n, dir, err)
