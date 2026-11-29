@@ -452,6 +452,7 @@ func (s *ClientShare) WriteFile(ctx context.Context, p string, data []byte) erro
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	var first error
+	size = max(size, 1) // never a loop that does not advance
 	for off := 0; off < len(data); off += size {
 		slot <- struct{}{}
 		mu.Lock()
