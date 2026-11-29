@@ -44,9 +44,9 @@ func (f *settableFS) Times(p string) (filesystem.FileTimes, error) {
 	}, nil
 }
 
-// A client this project did not write sets the times and reads them back:
-// the next read shows what was set, not the old time (go-filesystems/smb#45).
-func TestChtimesThroughGoSMB2(t *testing.T) {
+// A client sets the times and reads them back: the next read shows what was
+// set, not the old time (go-filesystems/smb#45).
+func TestChtimesThroughTheClient(t *testing.T) {
 	fsys := newSettableFS()
 	if err := fsys.WriteFile("/f.txt", []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
@@ -60,7 +60,7 @@ func TestChtimesThroughGoSMB2(t *testing.T) {
 	}
 	s, done := dial(t, addr, "alice", "hunter2")
 	defer done()
-	share, err := s.Mount("disk")
+	share, err := mountShare(s, "disk")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +111,7 @@ func chtimesNoSetter(t *testing.T, opts []fssmb.ShareOption, wantErr bool) {
 	}
 	s, done := dial(t, addr, "alice", "hunter2")
 	defer done()
-	share, err := s.Mount("disk")
+	share, err := mountShare(s, "disk")
 	if err != nil {
 		t.Fatal(err)
 	}

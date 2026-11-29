@@ -18,7 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-filesystems/go-smb2"
 	"github.com/quic-go/quic-go"
 
 	fssmb "github.com/go-filesystems/smb"
@@ -64,7 +63,7 @@ func (ca *testCA) issue(t testing.TB, cn string, eku x509.ExtKeyUsage, dns ...st
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
 }
 
-// qconn is a quic stream as the net.Conn go-smb2 dials over.
+// qconn is a quic stream as the net.Conn the client dials over.
 type qconn struct {
 	qc *quic.Conn
 	st *quic.Stream
@@ -133,26 +132,25 @@ func (f *quicFixture) dialQUIC(t testing.TB, conf *tls.Config) (*qconn, error) {
 }
 
 // mountOver authenticates with NTLM over a QUIC stream and mounts the share.
-func (f *quicFixture) mountOver(t testing.TB, conf *tls.Config) (*smb2.Share, func(), error) {
+func (f *quicFixture) mountOver(t testing.TB, conf *tls.Config) (*ownShare, func(), error) {
 	nc, err := f.dialQUIC(t, conf)
 	if err != nil {
 		return nil, nil, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	d := &smb2.Dialer{Initiator: &smb2.NTLMInitiator{User: "alice", Password: "hunter2"}}
-	s, err := d.DialConn(ctx, nc, f.addr)
+	s, err := fssmb.ClientDial(ctx, nc, fssmb.ClientOptions{User: "alice", Password: "hunter2", Host: "files.test", AllowUnencrypted: true})
 	if err != nil {
 		cancel()
 		nc.Close()
 		return nil, nil, err
 	}
-	sh, err := s.Mount("data")
+	sh, err := s.Mount(ctx, "data")
 	if err != nil {
 		cancel()
-		s.Logoff()
+		s.Close()
 		return nil, nil, err
 	}
-	return sh, func() { sh.Umount(); s.Logoff(); cancel() }, nil
+	return &ownShare{sh, ctx}, func() { sh.Close(ctx); s.Logoff(ctx); cancel() }, nil
 }
 
 func TestQUICMountsAndMovesData(t *testing.T) {

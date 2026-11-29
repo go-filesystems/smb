@@ -51,7 +51,7 @@ func TestTheClientSeesTheTimesTheFilesystemRecords(t *testing.T) {
 	}
 	s, done := dial(t, addr, "alice", "hunter2")
 	defer done()
-	fs, err := s.Mount("disk")
+	fs, err := mountShare(s, "disk")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,8 +76,8 @@ func TestTheClientSeesTheTimesTheFilesystemRecords(t *testing.T) {
 		t.Errorf("listing ModTime = %v, want %v", got, mtime)
 	}
 	// Not recorded is 0 on the wire -- never NOW. How a client shows 0 is its
-	// own: Windows shows 1601, and this one (go-smb2) overflows time.Duration
-	// converting it and shows the year 2185. Either way it is not "now".
+	// own: Windows shows 1601, and a client that overflows time.Duration
+	// converting it shows the year 2185. Either way it is not "now".
 	if got := seen["none.txt"]; time.Since(got) > -time.Minute && time.Since(got) < time.Minute {
 		t.Errorf("none.txt: unrecorded ModTime = %v, looks like NOW", got)
 	}
@@ -99,7 +99,7 @@ func TestWithoutTheCapabilityTheTimesAreNow(t *testing.T) {
 	}
 	s, done := dial(t, addr, "alice", "hunter2")
 	defer done()
-	fs, err := s.Mount("disk")
+	fs, err := mountShare(s, "disk")
 	if err != nil {
 		t.Fatal(err)
 	}

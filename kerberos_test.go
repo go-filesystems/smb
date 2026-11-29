@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-filesystems/go-smb2"
 	jasn1 "github.com/jcmturner/gofork/encoding/asn1"
 	"github.com/jcmturner/gokrb5/v8/asn1tools"
 	"github.com/jcmturner/gokrb5/v8/client"
@@ -21,7 +20,6 @@ import (
 	"github.com/jcmturner/gokrb5/v8/gssapi"
 	"github.com/jcmturner/gokrb5/v8/iana"
 	"github.com/jcmturner/gokrb5/v8/iana/asnAppTag"
-	"github.com/jcmturner/gokrb5/v8/iana/flags"
 	"github.com/jcmturner/gokrb5/v8/iana/keyusage"
 	"github.com/jcmturner/gokrb5/v8/iana/msgtype"
 	"github.com/jcmturner/gokrb5/v8/iana/nametype"
@@ -32,12 +30,14 @@ import (
 	"github.com/jcmturner/gokrb5/v8/types"
 
 	fssmb "github.com/go-filesystems/smb"
+	"github.com/go-filesystems/smb/client/krb"
 )
 
 // Kerberos in SPNEGO ([MS-SMB2] 3.3.5.5.3; RFC 4178; RFC 4121; [MS-KILE]).
 //
-// The judge is go-smb2's Krb5Initiator, which builds a real AP-REQ with gokrb5
-// and reads the AP-REP the way a GSS-API client does; and the keys it signs with
+// The judge is the in-house client with client/krb's initiator, which builds a
+// real AP-REQ with gokrb5 and reads the AP-REP the way a GSS-API client does
+// (go-smb2's Krb5Initiator judged these until v0.22.0); and the keys it signs with
 // are the ones the acceptor returned, so a mismatch is a signature the server
 // refuses. There is no KDC: the tickets are minted here, encrypted under a
 // keytab the acceptor holds, and put in a credential cache the client reads.
@@ -227,49 +227,40 @@ func newRig(t *testing.T, mutate func(*fssmb.Server)) *krbRig {
 }
 
 // initiator is a Kerberos client for who, with a ticket valid now.
-func (r *krbRig) initiator(t *testing.T, who string) *smb2.Krb5Initiator {
+func (r *krbRig) initiator(t *testing.T, who string) *krb.Initiator {
 	t.Helper()
-	start, end := time.Now().Add(-time.Minute), time.Now().Add(time.Hour)
-	tkt, key := mint(t, r.kt, who, krbSPN, start, end)
-	return &smb2.Krb5Initiator{Client: krbClient(t, who, tkt, key, start, end), TargetSPN: krbSPN}
+	return mustInit(t, r.ticketHolder(t, who, krbSPN, nil))
 }
 
-func dialWith(t *testing.T, addr string, in smb2.Initiator, dialect uint16) (*smb2.Session, error) {
+// dialWith dials the rig's server with a GSS initiator on the in-house client.
+func dialWith(t *testing.T, r *krbRig, in fssmb.GSSInitiator) (*fssmb.ClientConn, error) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	t.Cleanup(cancel)
-	d := &smb2.Dialer{Initiator: in, Negotiator: smb2.Negotiator{SpecifiedDialect: dialect, RequireMessageSigning: true}}
-	return d.Dial(ctx, addr)
+	return dialGSS(t, r, in)
 }
 
-// A signed session, in every dialect: the client signs with the key the acceptor
-// returned and the server verifies it, so a file written and read back proves the
-// two ended up with the same key ([MS-SMB2] 3.3.5.5.3 steps 6 and 7).
+// A signed session: the client signs with the key the acceptor returned and the
+// server verifies it, so a file written and read back proves the two ended up
+// with the same key ([MS-SMB2] 3.3.5.5.3 steps 6 and 7). Only 3.1.1 is
+// reproducible since v0.22.0: the in-house client speaks nothing older.
 func TestKerberosSessionIsSignedAndWorks(t *testing.T) {
-	for _, d := range []struct {
-		name    string
-		dialect uint16
-	}{{"3.1.1", 0}, {"3.0.2", 0x0302}, {"3.0", 0x0300}, {"2.1", 0x0210}} {
-		t.Run(d.name, func(t *testing.T) {
-			r := newRig(t, nil)
-			s, err := dialWith(t, r.addr, r.initiator(t, "alice"), d.dialect)
-			if err != nil {
-				t.Fatalf("a Kerberos client was refused: %v", err)
-			}
-			defer s.Logoff()
-			fs, err := s.Mount("disk")
-			if err != nil {
-				t.Fatalf("connecting to the share: %v", err)
-			}
-			defer fs.Umount()
-			if err := fs.WriteFile("hello.txt", []byte("signed by a Kerberos key"), 0o644); err != nil {
-				t.Fatalf("writing: %v", err)
-			}
-			got, err := fs.ReadFile("hello.txt")
-			if err != nil || string(got) != "signed by a Kerberos key" {
-				t.Fatalf("reading back: %q, %v", got, err)
-			}
-		})
+	r := newRig(t, nil)
+	s, err := dialWith(t, r, r.initiator(t, "alice"))
+	if err != nil {
+		t.Fatalf("a Kerberos client was refused: %v", err)
+	}
+	ctx := ctx10(t)
+	defer s.Logoff(ctx)
+	fs, err := s.Mount(ctx, "disk")
+	if err != nil {
+		t.Fatalf("connecting to the share: %v", err)
+	}
+	defer fs.Close(ctx)
+	if err := fs.WriteFile(ctx, "hello.txt", []byte("signed by a Kerberos key")); err != nil {
+		t.Fatalf("writing: %v", err)
+	}
+	got, err := readAll(ctx, fs, "hello.txt")
+	if err != nil || string(got) != "signed by a Kerberos key" {
+		t.Fatalf("reading back: %q, %v", got, err)
 	}
 }
 
@@ -279,18 +270,19 @@ func TestKerberosSessionIsSignedAndWorks(t *testing.T) {
 // let in at all.
 func TestKerberosUserIsWhatTheEmbedderMapped(t *testing.T) {
 	r := newRig(t, nil)
-	s, err := dialWith(t, r.addr, r.initiator(t, "bob"), 0)
+	ctx := ctx10(t)
+	s, err := dialWith(t, r, r.initiator(t, "bob"))
 	if err != nil {
 		t.Fatalf("bob authenticates: %v", err)
 	}
-	defer s.Logoff()
-	if fs, err := s.Mount("disk"); err == nil {
-		fs.Umount()
+	defer s.Logoff(ctx)
+	if fs, err := s.Mount(ctx, "disk"); err == nil {
+		fs.Close(ctx)
 		t.Error("the share let bob in, and it allows only alice")
 	}
 
-	if s, err := dialWith(t, r.addr, r.initiator(t, "mallory"), 0); err == nil {
-		s.Logoff()
+	if s, err := dialWith(t, r, r.initiator(t, "mallory")); err == nil {
+		s.Logoff(ctx)
 		t.Error("a principal the embedder does not know was let in")
 	}
 }
@@ -301,13 +293,14 @@ func TestKerberosUserIsWhatTheEmbedderMapped(t *testing.T) {
 func TestKerberosWrongKeyBreaksSigning(t *testing.T) {
 	r := newRig(t, nil)
 	r.srv.Kerberos = flipKey{r.acc}
-	s, err := dialWith(t, r.addr, r.initiator(t, "alice"), 0)
+	ctx := ctx10(t)
+	s, err := dialWith(t, r, r.initiator(t, "alice"))
 	if err == nil {
-		defer s.Logoff()
-		fs, err := s.Mount("disk")
+		defer s.Logoff(ctx)
+		fs, err := s.Mount(ctx, "disk")
 		if err == nil {
-			defer fs.Umount()
-			if err = fs.WriteFile("x", []byte("x"), 0o644); err == nil {
+			defer fs.Close(ctx)
+			if err = fs.WriteFile(ctx, "x", []byte("x")); err == nil {
 				t.Fatal("a session keyed differently from the client's signed and verified")
 			}
 		}
@@ -324,61 +317,15 @@ func (f flipKey) Accept(tok []byte) (*fssmb.Accepted, []byte, error) {
 	return a, rep, err
 }
 
-// A ticket for another service, or one this keytab cannot read, is refused with
-// the same logon failure as everything else.
-func TestKerberosWrongServiceIsRefused(t *testing.T) {
+// The wrong-service, expired and replayed refusals are asserted by
+// TestClientKerberosRefusals (cl_krb_test.go) on the in-house client; what only
+// this file adds is a token that is no AP-REQ at all: a Kerberos OID around
+// garbage.
+func TestKerberosGarbageBehindTheOID(t *testing.T) {
 	r := newRig(t, nil)
-	other := keytabFor(t, "cifs/other.example.org", "another-secret")
-	start, end := time.Now().Add(-time.Minute), time.Now().Add(time.Hour)
-	tkt, key := mint(t, other, "alice", "cifs/other.example.org", start, end)
-	in := &smb2.Krb5Initiator{Client: krbClient(t, "alice", tkt, key, start, end), TargetSPN: "cifs/other.example.org"}
-	if s, err := dialWith(t, r.addr, in, 0); err == nil {
-		s.Logoff()
-		t.Error("a ticket for another service was accepted")
-	}
-	if why := r.acc.lastRefusal(); !strings.Contains(why, "rejected") {
-		t.Errorf("the acceptor did not refuse it itself: %q", why)
-	}
-}
-
-// An expired ticket, a replayed one, and a token that is no AP-REQ.
-func TestKerberosRefusals(t *testing.T) {
-	r := newRig(t, nil)
-	now := time.Now()
-
-	// Expired: the ticket's end was ten minutes ago, beyond the five of clock skew.
-	start, end := now.Add(-time.Hour), now.Add(-10*time.Minute)
-	tkt, key := mint(t, r.kt, "alice", krbSPN, start, end)
-	cl := krbClient(t, "alice", tkt, key, start, end)
-	exp := &rawInit{inner: &smb2.Krb5Initiator{Client: cl, TargetSPN: krbSPN}, forceTicket: &tkt, forceKey: &key, cl: cl}
-	if s, err := dialWith(t, r.addr, exp, 0); err == nil {
-		s.Logoff()
-		t.Error("an expired ticket was accepted")
-	}
-	if why := r.acc.lastRefusal(); !strings.Contains(why, "expired") {
-		t.Errorf("the acceptor did not refuse it as expired: %q", why)
-	}
-
-	// Replay: the AP-REQ a first connection used, sent again by a second.
-	good := &rawInit{inner: r.initiator(t, "alice")}
-	s, err := dialWith(t, r.addr, good, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.Logoff()
-	again := &rawInit{inner: r.initiator(t, "alice"), replay: good.sent}
-	if s, err := dialWith(t, r.addr, again, 0); err == nil {
-		s.Logoff()
-		t.Error("a replayed AP-REQ was accepted")
-	}
-	if why := r.acc.lastRefusal(); !strings.Contains(why, "replay") {
-		t.Errorf("the acceptor did not refuse it as a replay: %q", why)
-	}
-
-	// Not an AP-REQ at all: a Kerberos OID around garbage.
-	junk := &rawInit{inner: r.initiator(t, "alice"), replay: append([]byte{0x60, 0x0f, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x12, 0x01, 0x02, 0x02}, 0x01, 0x00, 0xff)}
-	if s, err := dialWith(t, r.addr, junk, 0); err == nil {
-		s.Logoff()
+	junk := &rawInit{Initiator: r.initiator(t, "alice"), replay: append([]byte{0x60, 0x0e, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x12, 0x01, 0x02, 0x02}, 0x01, 0x00, 0xff)}
+	if s, err := dialWith(t, r, junk); err == nil {
+		s.Logoff(ctx10(t))
 		t.Error("garbage behind the Kerberos OID was accepted")
 	}
 	if why := r.acc.lastRefusal(); why == "" {
@@ -388,12 +335,9 @@ func TestKerberosRefusals(t *testing.T) {
 
 // rawInit lets a test choose the token and the OID the client announces.
 type rawInit struct {
-	inner       *smb2.Krb5Initiator
-	oid         jasn1.ObjectIdentifier
-	replay      []byte
-	forceTicket *messages.Ticket
-	forceKey    *types.EncryptionKey
-	cl          *client.Client
+	*krb.Initiator
+	oid    jasn1.ObjectIdentifier
+	replay []byte
 
 	sent []byte
 }
@@ -402,28 +346,16 @@ func (r *rawInit) OID() asn1.ObjectIdentifier {
 	if r.oid != nil {
 		return asn1.ObjectIdentifier(r.oid)
 	}
-	return r.inner.OID()
+	return r.Initiator.OID()
 }
 
 func (r *rawInit) InitSecContext() ([]byte, error) {
-	var tok []byte
-	var err error
-	switch {
-	case r.replay != nil:
-		tok = r.replay
-		// the inner initiator still needs its session key to read the AP-REP
-		_, err = r.inner.InitSecContext()
-	case r.forceTicket != nil:
-		var t spnego.KRB5Token
-		t, err = spnego.NewKRB5TokenAPREQ(r.cl, *r.forceTicket, *r.forceKey, []int{gssapi.ContextFlagMutual}, []int{flags.APOptionMutualRequired})
-		if err == nil {
-			tok, err = t.Marshal()
-		}
-	default:
-		tok, err = r.inner.InitSecContext()
-	}
+	tok, err := r.Initiator.InitSecContext()
 	if err != nil {
 		return nil, err
+	}
+	if r.replay != nil {
+		tok = r.replay
 	}
 	if r.oid != nil && len(tok) > 0 {
 		tok = reframe(tok, r.oid)
@@ -445,7 +377,7 @@ func reframe(tok []byte, oid jasn1.ObjectIdentifier) []byte {
 
 func (r *rawInit) AcceptSecContext(sc []byte) ([]byte, error) {
 	if r.oid != nil && len(sc) > 0 {
-		// Windows frames the AP-REP in the OID it sent; go-smb2's reader wants the
+		// Windows frames the AP-REP in the OID it sent; the initiator's reader wants the
 		// standard one, so check ours and put the standard one back.
 		var cur jasn1.ObjectIdentifier
 		if _, err := jasn1.UnmarshalWithParams(sc, &cur, "application,explicit,tag:0"); err != nil || !cur.Equal(r.oid) {
@@ -453,27 +385,26 @@ func (r *rawInit) AcceptSecContext(sc []byte) ([]byte, error) {
 		}
 		sc = reframe(sc, oidKerberos)
 	}
-	return r.inner.AcceptSecContext(sc)
+	return r.Initiator.AcceptSecContext(sc)
 }
-func (r *rawInit) Sum(b []byte) []byte { return r.inner.Sum(b) }
-func (r *rawInit) SessionKey() []byte  { return r.inner.SessionKey() }
 
 // Windows announces the Microsoft OID and frames its AP-REQ with it; the
 // acceptor must see the standard one and the AP-REP must come back in the
 // Microsoft one.
 func TestKerberosMicrosoftOID(t *testing.T) {
 	r := newRig(t, nil)
-	in := &rawInit{inner: r.initiator(t, "alice"), oid: oidMSKerberos}
-	s, err := dialWith(t, r.addr, in, 0)
+	in := &rawInit{Initiator: r.initiator(t, "alice"), oid: oidMSKerberos}
+	s, err := dialWith(t, r, in)
 	if err != nil {
 		t.Fatalf("a client using MS-KRB5 was refused: %v", err)
 	}
-	defer s.Logoff()
-	fs, err := s.Mount("disk")
+	ctx := ctx10(t)
+	defer s.Logoff(ctx)
+	fs, err := s.Mount(ctx, "disk")
 	if err != nil {
 		t.Fatal(err)
 	}
-	fs.Umount()
+	fs.Close(ctx)
 	r.acc.mu.Lock()
 	defer r.acc.mu.Unlock()
 	var oid jasn1.ObjectIdentifier
@@ -489,16 +420,15 @@ func TestKerberosOnlyServer(t *testing.T) {
 	r.srv.AddUser("alice", "hunter2")
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	d := &smb2.Dialer{Initiator: &smb2.NTLMInitiator{User: "alice", Password: "hunter2"}}
-	if s, err := d.Dial(ctx, r.addr); err == nil {
-		s.Logoff()
+	if s, err := dialOwn(ctx, r.addr, "alice", "hunter2"); err == nil {
+		s.Logoff(ctx)
 		t.Fatal("NTLMSSP was accepted by a server with NTLM disabled")
 	}
-	s, err := dialWith(t, r.addr, r.initiator(t, "alice"), 0)
+	s, err := dialWith(t, r, r.initiator(t, "alice"))
 	if err != nil {
 		t.Fatalf("Kerberos on a Kerberos-only server: %v", err)
 	}
-	s.Logoff()
+	s.Logoff(ctx)
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -519,10 +449,9 @@ func TestKerberosAndNTLMTogether(t *testing.T) {
 	r.srv.AddUser("carol", "pw")
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	d := &smb2.Dialer{Initiator: &smb2.NTLMInitiator{User: "carol", Password: "pw"}}
-	s, err := d.Dial(ctx, r.addr)
+	s, err := dialOwn(ctx, r.addr, "carol", "pw")
 	if err != nil {
 		t.Fatalf("NTLM on a server that also offers Kerberos: %v", err)
 	}
-	s.Logoff()
+	s.Logoff(ctx)
 }

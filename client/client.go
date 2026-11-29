@@ -2,29 +2,25 @@
 // any other SMB server: connect, authenticate (pluggable), mount a share, list,
 // size, walk and probe it.
 //
-// The protocol engine is this module's in-house SMB 3.1.1 client (the default
-// since v0.21.0). The go-smb2 fork, github.com/go-filesystems/go-smb2, stays
-// selectable with Options.Engine = EngineGoSMB2 for one release, prints a
-// deprecation notice, and is removed in the next minor release. This package
+// The protocol engine is this module's in-house SMB 3.1.1 client, the only
+// engine since v0.22.0 (the go-smb2 engine was removed). This package
 // adds what a tool needs on top of an engine: a name parser that refuses
 // traversal, credential loading from a mode-checked file or a systemd
 // credential (never from a flag or an environment variable), signing
 // required, a bounded walk, and a connect / tree / read / write probe that
 // names the step that failed. Encryption is required by default
-// (Options.AllowUnencrypted opts out) on both engines.
+// (Options.AllowUnencrypted opts out).
 package client
 
 import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net"
-	"os"
 	"strings"
 	"time"
 
-	smb2 "github.com/go-filesystems/go-smb2"
+	smb "github.com/go-filesystems/smb"
 )
 
 // Step names the stage of a connection a failure happened in.
@@ -58,22 +54,18 @@ type Authenticator interface {
 }
 
 // Initiator is the GSS security context an Authenticator returns.
-type Initiator = smb2.Initiator
+// Since v0.22.0 it is an alias of smb.GSSInitiator (it was go-smb2's
+// Initiator; the method sets are the same).
+type Initiator = smb.GSSInitiator
 
 // NTLM is NTLMv2 password authentication.
 type NTLM struct{ Credentials Credentials }
 
-// Initiator implements Authenticator.
+// Initiator implements Authenticator. NTLM has no GSS initiator: the engine
+// drives the NTLM exchange itself from Credentials (Dial never calls this),
+// so it returns an error.
 func (n NTLM) Initiator(host string) (Initiator, error) {
-	if n.Credentials.User == "" {
-		return nil, errors.New("no user name")
-	}
-	return &smb2.NTLMInitiator{
-		User:      n.Credentials.User,
-		Password:  n.Credentials.Password,
-		Domain:    n.Credentials.Domain,
-		TargetSPN: "cifs/" + host,
-	}, nil
+	return nil, errors.New("NTLM is driven by the engine from its Credentials; it has no GSS initiator")
 }
 
 // Options configure Dial. Auth is required: there is no anonymous mode.
@@ -92,13 +84,13 @@ type Options struct {
 	// server does not offer it (still signed). The default, false, requires
 	// encryption: every request is sent encrypted whether or not the server
 	// asks, and Dial fails with a StepConnect error wrapping
-	// smb2.ErrEncryptionRequired when the server cannot encrypt.
+	// smb.ErrEncryptionRequired when the server cannot encrypt.
 	AllowUnencrypted bool
 	// Engine selects the protocol engine. The zero value is EngineOwn, the
-	// in-house engine. EngineGoSMB2 is deprecated, prints DeprecationNotice
-	// and goes in the next minor release.
+	// only engine (the go-smb2 engine was removed in v0.22.0).
 	Engine Engine
-	// Notify receives the deprecation notice (default: a line on os.Stderr).
+	// Notify is unused since v0.22.0 (it received the go-smb2 deprecation
+	// notice). Deprecated: kept so existing code compiles; it will go.
 	Notify func(msg string)
 }
 
@@ -144,20 +136,13 @@ func Dial(ctx context.Context, t Target, o Options) (*Session, error) {
 	if dial == nil {
 		dial = (&net.Dialer{}).DialContext
 	}
-	eng, err := ParseEngine(string(o.Engine))
-	if err != nil {
+	if _, err := ParseEngine(string(o.Engine)); err != nil {
 		return nil, &StepError{StepConnect, err}
 	}
-	if eng == EngineGoSMB2 {
-		o.notice(DeprecationNotice)
-	}
+	var err error
 	var init Initiator
 	var cr Credentials
-	if eng == EngineGoSMB2 {
-		if init, err = o.Auth.Initiator(t.Host); err != nil {
-			return nil, &StepError{StepAuth, err}
-		}
-	} else if c, ok := o.Auth.(credentialed); ok {
+	if c, ok := o.Auth.(credentialed); ok {
 		// NTLM has its own, verified exchange in the engine
 		if cr = c.credentials(); cr.User == "" {
 			return nil, &StepError{StepAuth, errors.New("no user name")}
@@ -182,12 +167,7 @@ func Dial(ctx context.Context, t Target, o Options) (*Session, error) {
 	if err != nil {
 		return nil, &StepError{StepConnect, err}
 	}
-	var s session
-	if eng == EngineGoSMB2 {
-		s, err = dialGS2(ctx, t, o, conn, init)
-	} else {
-		s, err = dialOwn(ctx, t, o, conn, cr, init)
-	}
+	s, err := dialOwn(ctx, t, o, conn, cr, init)
 	if err != nil {
 		return nil, err
 	}
@@ -249,45 +229,6 @@ func validName(n string) bool {
 // steer a walk out of the directory.
 func (sh *Share) ReadDir(path string) ([]Entry, error) {
 	return sh.m.readDir(sh.ctx, path, sh.limits.MaxDirEntries)
-}
-
-type dirReader interface {
-	Readdir(n int) ([]os.FileInfo, error)
-}
-
-// readEntries drains d. It stops at io.EOF, at an empty batch (a server that
-// answers success with nothing must not make this loop for ever) and at max
-// entries.
-func readEntries(d dirReader, path string, max int) ([]Entry, error) {
-	var out []Entry
-	for {
-		fis, err := d.Readdir(512)
-		for _, fi := range fis {
-			if !validName(fi.Name()) {
-				continue
-			}
-			if len(out) >= max {
-				return out, fmt.Errorf("%s: %w (%d)", path, ErrTooMany, max)
-			}
-			size := fi.Size()
-			if size < 0 {
-				size = 0
-			}
-			out = append(out, Entry{
-				Name: fi.Name(), Size: size, Dir: fi.IsDir(),
-				Symlink: fi.Mode()&os.ModeSymlink != 0, ModTime: fi.ModTime(),
-			})
-		}
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				return out, nil
-			}
-			return out, err
-		}
-		if len(fis) == 0 {
-			return out, nil
-		}
-	}
 }
 
 // FSInfo is the volume size, in bytes (MS-FSCC 2.5.4 FileFsFullSizeInformation).

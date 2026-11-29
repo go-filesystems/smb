@@ -7,8 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-filesystems/go-smb2"
-
 	fssmb "github.com/go-filesystems/smb"
 )
 
@@ -57,17 +55,16 @@ func mounts(t *testing.T, addr string) error {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	d := &smb2.Dialer{Initiator: &smb2.NTLMInitiator{User: "alice", Password: "hunter2"}}
-	s, err := d.Dial(ctx, addr)
+	s, err := dialOwn(ctx, addr, "alice", "hunter2")
 	if err != nil {
 		return err
 	}
-	defer s.WithContext(ctx).Logoff()
-	fs, err := s.Mount("disk")
+	defer s.Logoff(ctx)
+	fs, err := s.Mount(ctx, "disk")
 	if err != nil {
 		return err
 	}
-	fs.Umount()
+	fs.Close(ctx)
 	return nil
 }
 
@@ -116,13 +113,12 @@ func TestTheTimeoutClosesASilentConnectionAndNotALoggedInOne(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	d := &smb2.Dialer{Initiator: &smb2.NTLMInitiator{User: "alice", Password: "hunter2"}}
-	s, err := d.Dial(ctx, addr)
+	s, err := dialOwn(ctx, addr, "alice", "hunter2")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.WithContext(ctx).Logoff()
-	fs, err := s.Mount("disk")
+	defer s.Logoff(ctx)
+	fs, err := s.Mount(ctx, "disk")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +134,7 @@ func TestTheTimeoutClosesASilentConnectionAndNotALoggedInOne(t *testing.T) {
 		t.Errorf("closed after %v, before the timeout", took)
 	}
 	// The logged-in client is well past the timeout by now, and works.
-	if got, err := fs.ReadFile("a.txt"); err != nil || string(got) != "still here" {
+	if got, err := readAll(ctx, fs, "a.txt"); err != nil || string(got) != "still here" {
 		t.Errorf("the logged-in connection: %q %v", got, err)
 	}
 }

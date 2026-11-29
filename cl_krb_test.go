@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-filesystems/go-smb2"
 	gclient "github.com/jcmturner/gokrb5/v8/client"
 	"github.com/jcmturner/gokrb5/v8/gssapi"
 	"github.com/jcmturner/gokrb5/v8/iana/flags"
@@ -300,25 +299,26 @@ func (f *forced) Sum([]byte) []byte                       { return nil }
 func (f *forced) SessionKey() []byte                      { return nil }
 
 // A failing initiator is a GSSError, reported as an authentication failure.
-type brokenInit struct{ smb2.NTLMInitiator }
+type brokenInit struct{ *fssmb.NTLMGSS }
 
 func (b *brokenInit) InitSecContext() ([]byte, error) { return nil, errors.New("no credentials") }
 
 func TestClientGSSInitiatorFailure(t *testing.T) {
 	r := newRig(t, nil)
-	_, err := dialGSS(t, r, &brokenInit{})
+	_, err := dialGSS(t, r, &brokenInit{fssmb.NewNTLMGSS("alice", "hunter2", "", "cifs/"+krbHost)})
 	var ge *fssmb.GSSError
 	if !errors.As(err, &ge) {
 		t.Fatalf("want a GSSError, got %v", err)
 	}
 }
 
-// Any GSS initiator is driven, not only Kerberos: go-smb2's NTLM initiator
-// through the generic SPNEGO path, against the server's NTLM.
+// Any GSS initiator is driven, not only Kerberos: an NTLM initiator (the
+// test helper over the engine's NTLM code) through the generic SPNEGO path,
+// against the server's NTLM.
 func TestClientGenericInitiatorNTLM(t *testing.T) {
 	r := newRig(t, nil)
 	r.srv.AddUser("alice", "hunter2")
-	in := &smb2.NTLMInitiator{User: "alice", Password: "hunter2", TargetSPN: "cifs/" + krbHost}
+	in := fssmb.NewNTLMGSS("alice", "hunter2", "", "cifs/"+krbHost)
 	c, err := dialGSS(t, r, in)
 	if err != nil {
 		t.Fatalf("NTLM through the generic driver: %v", err)
@@ -333,7 +333,7 @@ func TestClientGenericInitiatorNTLM(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	bad := &smb2.NTLMInitiator{User: "alice", Password: "wrong", TargetSPN: "cifs/" + krbHost}
+	bad := fssmb.NewNTLMGSS("alice", "wrong", "", "cifs/"+krbHost)
 	if c, err := dialGSS(t, r, bad); err == nil {
 		c.Logoff(ctx10(t))
 		t.Fatal("a wrong password was accepted")
@@ -344,7 +344,7 @@ func TestClientGenericInitiatorNTLM(t *testing.T) {
 func TestClientBadMechListMIC(t *testing.T) {
 	r := newRig(t, nil)
 	r.srv.AddUser("alice", "hunter2")
-	in := &badMIC{NTLMInitiator: smb2.NTLMInitiator{User: "alice", Password: "hunter2", TargetSPN: "cifs/" + krbHost}}
+	in := &badMIC{NTLMGSS: fssmb.NewNTLMGSS("alice", "hunter2", "", "cifs/"+krbHost)}
 	c, err := dialGSS(t, r, in)
 	if err != nil {
 		t.Fatal(err)
@@ -359,11 +359,11 @@ func TestClientBadMechListMIC(t *testing.T) {
 }
 
 type badMIC struct {
-	smb2.NTLMInitiator
+	*fssmb.NTLMGSS
 	list []byte
 }
 
 func (b *badMIC) Sum(m []byte) []byte {
 	b.list = append([]byte(nil), m...)
-	return b.NTLMInitiator.Sum(m)
+	return b.NTLMGSS.Sum(m)
 }

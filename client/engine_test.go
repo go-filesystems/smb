@@ -41,12 +41,12 @@ func engineServer(t *testing.T) Target {
 
 var alice = NTLM{Credentials{User: "alice", Password: "hunter2"}}
 
-// Both engines answer every adapter call alike, errors included.
-func TestEnginesAgreeThroughTheAdapters(t *testing.T) {
+// The engine answers every adapter call, errors included.
+func TestEngineThroughTheAdapters(t *testing.T) {
 	tg := engineServer(t)
-	for _, eng := range []Engine{EngineOwn, EngineGoSMB2} {
+	for _, eng := range []Engine{EngineOwn} {
 		t.Run(string(eng), func(t *testing.T) {
-			s, err := Dial(context.Background(), tg, Options{Auth: alice, Engine: eng, Notify: func(string) {}})
+			s, err := Dial(context.Background(), tg, Options{Auth: alice, Engine: eng})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -125,9 +125,8 @@ func TestDialRefusesBeforeConnecting(t *testing.T) {
 		o    Options
 		want string
 	}{
-		{"own, initiator fails", Options{Auth: failAuth{}}, "no initiator"},
-		{"own, no user", Options{Auth: NTLM{}}, "no user name"},
-		{"go-smb2, initiator fails", Options{Auth: failAuth{}, Engine: EngineGoSMB2, Notify: func(string) {}}, "no initiator"},
+		{"initiator fails", Options{Auth: failAuth{}}, "no initiator"},
+		{"no user", Options{Auth: NTLM{}}, "no user name"},
 	} {
 		_, err := Dial(context.Background(), tg, c.o)
 		var se *StepError
@@ -137,15 +136,13 @@ func TestDialRefusesBeforeConnecting(t *testing.T) {
 	}
 }
 
-// A wrong password is a StepAuth error on both engines.
+// A wrong password is a StepAuth error.
 func TestWrongPasswordIsStepAuth(t *testing.T) {
 	tg := engineServer(t)
-	for _, eng := range []Engine{EngineOwn, EngineGoSMB2} {
-		_, err := Dial(context.Background(), tg, Options{Auth: NTLM{Credentials{User: "alice", Password: "wrong"}}, Engine: eng, Notify: func(string) {}})
-		var se *StepError
-		if !errors.As(err, &se) || se.Step != StepAuth {
-			t.Errorf("engine %q: %v, want a StepAuth error", eng, err)
-		}
+	_, err := Dial(context.Background(), tg, Options{Auth: NTLM{Credentials{User: "alice", Password: "wrong"}}})
+	var se *StepError
+	if !errors.As(err, &se) || se.Step != StepAuth {
+		t.Errorf("%v, want a StepAuth error", err)
 	}
 }
 
@@ -159,24 +156,29 @@ func TestNoAuthenticatorAndUnknownEngineAreNamed(t *testing.T) {
 	}
 }
 
-// The notice goes to Notify when set, and to stderr otherwise.
-func TestNoticeGoesToNotifyOrStderr(t *testing.T) {
-	var got []string
-	Options{Notify: func(m string) { got = append(got, m) }}.notice("x")
-	if len(got) != 1 || got[0] != "x" {
-		t.Errorf("Notify got %q", got)
+// The removed engine is refused with a message that says what to do, never
+// silently ignored.
+func TestRemovedGoSMB2EngineIsRefusedClearly(t *testing.T) {
+	const want = "the go-smb2 engine was removed in v0.22.0; the in-house engine is the only one (drop --engine, or use --engine=own)"
+	if _, err := ParseEngine("go-smb2"); err == nil || err.Error() != want {
+		t.Errorf("ParseEngine: %v", err)
 	}
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
+	for _, s := range []string{"", "own"} {
+		if e, err := ParseEngine(s); err != nil || e != EngineOwn {
+			t.Errorf("ParseEngine(%q) = %q, %v", s, e, err)
+		}
 	}
-	old := os.Stderr
-	os.Stderr = w
-	Options{}.notice("to stderr")
-	os.Stderr = old
-	w.Close()
-	b, _ := io.ReadAll(r)
-	if string(b) != "to stderr\n" {
-		t.Errorf("stderr got %q", b)
+	tg := Target{Host: "127.0.0.1", Port: "1", Share: "s"}
+	_, err := Dial(context.Background(), tg, Options{Auth: alice, Engine: "go-smb2"})
+	var se *StepError
+	if !errors.As(err, &se) || !strings.Contains(err.Error(), "removed in v0.22.0") {
+		t.Errorf("Dial: %v", err)
+	}
+}
+
+// NTLM is driven by the engine, so its GSS initiator is an error.
+func TestNTLMHasNoInitiator(t *testing.T) {
+	if i, err := alice.Initiator("h"); err == nil || i != nil {
+		t.Errorf("%v, %v", i, err)
 	}
 }

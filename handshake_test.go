@@ -2,22 +2,20 @@ package smb_test
 
 import (
 	"context"
+	"io"
 	"net"
 	"testing"
 	"time"
 
-	"github.com/go-filesystems/go-smb2"
-
 	fssmb "github.com/go-filesystems/smb"
 )
 
-// The judge here is a client this project did not write: go-smb2, which speaks
-// the protocol the way the specification describes rather than the way the
-// server happens to. A server tested only against its own client agrees with
-// itself.
-//
-// The macOS and Linux kernel clients are the other judges, in CI and by hand;
-// this one is the fast one, and it runs everywhere.
+// The judge here is the in-house client engine (cl_*.go), which is written
+// from the specification and has its own independent read of the protocol,
+// tested against the Linux kernel, macOS and Samba as well (see
+// docs/verifying-with-windows.md). Until v0.22.0 a second, foreign client
+// judged these tests too; it is gone, and this is the fast judge that runs
+// everywhere.
 func serve(t *testing.T) (addr string, srv *fssmb.Server) {
 	t.Helper()
 	srv = fssmb.New()
@@ -31,18 +29,45 @@ func serve(t *testing.T) (addr string, srv *fssmb.Server) {
 	return ln.Addr().String(), srv
 }
 
-func dial(t *testing.T, addr, user, password string) (*smb2.Session, func()) {
+// dialOwn dials addr with NTLMv2 on the in-house client. Encryption is not
+// required (the server under test is mostly not asked to encrypt); signing
+// always is.
+func dialOwn(ctx context.Context, addr, user, password string) (*fssmb.ClientConn, error) {
+	return dialOwnOpts(ctx, addr, fssmb.ClientOptions{User: user, Password: password, AllowUnencrypted: true})
+}
+
+// dialOwnOpts dials with o as given (encryption is required unless o allows
+// otherwise); the host defaults to 127.0.0.1.
+func dialOwnOpts(ctx context.Context, addr string, o fssmb.ClientOptions) (*fssmb.ClientConn, error) {
+	nc, err := (&net.Dialer{}).DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	if o.Host == "" {
+		o.Host = "127.0.0.1"
+	}
+	return fssmb.ClientDial(ctx, nc, o)
+}
+
+func dial(t *testing.T, addr, user, password string) (*fssmb.ClientConn, func()) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	d := &smb2.Dialer{
-		Initiator: &smb2.NTLMInitiator{User: user, Password: password},
-	}
-	s, err := d.Dial(ctx, addr)
+	c, err := dialOwn(ctx, addr, user, password)
 	if err != nil {
 		cancel()
 		t.Fatalf("dialing: %v", err)
 	}
-	return s, func() { s.Logoff(); cancel() }
+	return c, func() { c.Logoff(ctx); cancel() }
+}
+
+// readAll reads the whole file p of sh.
+func readAll(ctx context.Context, sh *fssmb.ClientShare, p string) ([]byte, error) {
+	f, err := sh.Open(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(f)
 }
 
 // The whole handshake, end to end: negotiate a dialect, authenticate with
@@ -54,11 +79,12 @@ func TestAClientAuthenticatesAndConnects(t *testing.T) {
 	}
 	s, done := dial(t, addr, "alice", "hunter2")
 	defer done()
-	fs, err := s.Mount("disk")
+	ctx := context.Background()
+	fs, err := s.Mount(ctx, "disk")
 	if err != nil {
 		t.Fatalf("connecting to the share: %v", err)
 	}
-	defer fs.Umount()
+	defer fs.Close(ctx)
 }
 
 // A wrong password is refused, and the refusal says nothing about whether the
@@ -75,9 +101,8 @@ func TestTheWrongPasswordIsRefused(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			d := &smb2.Dialer{Initiator: &smb2.NTLMInitiator{User: tc.user, Password: tc.password}}
-			if s, err := d.Dial(ctx, addr); err == nil {
-				s.Logoff()
+			if s, err := dialOwn(ctx, addr, tc.user, tc.password); err == nil {
+				s.Logoff(ctx)
 				t.Error("the server let it in")
 			}
 		})
@@ -92,8 +117,9 @@ func TestAShareThatIsNotThere(t *testing.T) {
 	}
 	s, done := dial(t, addr, "alice", "hunter2")
 	defer done()
-	if fs, err := s.Mount("nope"); err == nil {
-		fs.Umount()
+	ctx := context.Background()
+	if fs, err := s.Mount(ctx, "nope"); err == nil {
+		fs.Close(ctx)
 		t.Error("the server connected to a share it does not have")
 	}
 }

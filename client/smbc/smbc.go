@@ -109,7 +109,6 @@ func (c *common) open(cmd *cobra.Command, name string) (client.Target, *client.S
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	o.Notify = func(msg string) { fmt.Fprintln(cmd.ErrOrStderr(), "smbc: warning:", msg) }
 	if c.allowPlain {
 		fmt.Fprintln(cmd.ErrOrStderr(), "smbc: warning:--allow-unencrypted: SMB encryption is not required, the data may cross the network in the clear (signed only)")
 	}
@@ -170,7 +169,7 @@ is no flag or environment variable that carries a password.`,
 	pf.StringVar(&c.credFile, flagCredFile, "", "credentials file (mount.cifs format, mode 0600)")
 	pf.StringVar(&c.cred, flagCredSystemd, "", "systemd credential name, read from $CREDENTIALS_DIRECTORY")
 	pf.DurationVar(&c.timeout, "connect-timeout", defaultTimeout, "bound on connect, negotiate and authenticate")
-	pf.StringVar(&c.engine, "engine", "own", `protocol engine: "own" (default) or "go-smb2" (deprecated, removed in the next minor release; warns)`)
+	pf.StringVar(&c.engine, "engine", "own", `protocol engine: "own" (the default and only engine; "go-smb2" was removed in v0.22.0 and is refused)`)
 	pf.BoolVar(&c.allowPlain, "allow-unencrypted", false, "do not require SMB encryption (signed only); warns")
 	root.AddCommand(lsCmd(c), dfCmd(c), duCmd(c), checkCmd(c))
 	return root

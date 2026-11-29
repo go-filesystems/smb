@@ -1,5 +1,29 @@
 # Changelog
 
+## v0.22.0
+
+- **Breaking: the go-smb2 engine is removed**, as announced in v0.21.0. The
+  in-house engine is the only one; the module no longer depends on
+  `github.com/go-filesystems/go-smb2` (gokrb5 stays, for `client/krb`).
+  - Library: delete `Options.Engine = client.EngineGoSMB2` (the constant,
+    `DeprecationNotice` and the go-smb2 session type are gone). `Engine`,
+    `EngineOwn`, `Options.Engine` and `ParseEngine` remain;
+    `ParseEngine("go-smb2")` returns an error saying the engine was removed.
+    `Options.Notify` remains and is deprecated (nothing is announced any more).
+  - CLI: drop `--engine=go-smb2`; it now exits non-zero with the same message.
+    `--engine` itself stays (default `own`).
+  - `client.Initiator` is now an alias of `smb.GSSInitiator`. `NTLM.Initiator`
+    returns an error: NTLM is driven by the engine from its `Credentials`.
+- Tests that used go-smb2 as a foreign client now use the in-house client where
+  they still prove a server property. The in-house client speaks 3.1.1 only,
+  so the end-to-end 2.1, 3.0 and 3.0.2 cases of those tests are covered by the
+  server-side tests only. The go-smb2 copychunk and share-enumeration tests, and
+  the two benchmarks that measured go-smb2, are deleted.
+- A CREATE with FILE_DELETE_ON_CLOSE on a connection that may not write is now
+  refused with STATUS_ACCESS_DENIED instead of being accepted and not carried
+  out.
+- README: the timing tables are kept, labelled historical (go-smb2 v0.1.1).
+
 ## v0.21.1
 
 - **Kerberos on the in-house engine.** SPNEGO is now multi-leg and driven by

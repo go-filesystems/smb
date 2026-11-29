@@ -17,8 +17,7 @@ import (
 )
 
 // The client of this module against the server of this module, over a socket:
-// the end-to-end tests of the smbc command. The independent judge of the
-// protocol stays go-smb2 in the other tests; here the point is the tool.
+// the end-to-end tests of the smbc command; here the point is the tool.
 
 func clientTree(t *testing.T) *memFS {
 	t.Helper()

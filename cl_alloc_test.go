@@ -17,10 +17,10 @@ import (
 
 // The client engine's allocation cost against this repository's own server, on
 // the default (signed and encrypted) channel. The fractal measurement against
-// go-smb2 v0.1.1 found 1x the payload allocated per bulk read (a new frame per
-// READ), 3x per bulk write (the request, a copy to put a header in front of it
-// and the sealed copy) and ~160 allocations per small file against go-smb2's
-// 32.
+// previous foreign client (v0.1.1, removed in v0.22.0) found 1x the payload
+// allocated per bulk read (a new frame per READ), 3x per bulk write (the
+// request, a copy to put a header in front of it and the sealed copy) and ~160
+// allocations per small file against that client's 32.
 //
 // The server runs in a child process (this test binary, re-executed), so the
 // heap counters of this one are the client's alone.
@@ -166,5 +166,5 @@ func TestClientSmallFileReadAllocations(t *testing.T) {
 }
 
 // smallFileBudget is the client's cost of reading a 4 KiB file with
-// Open+io.ReadAll (go-smb2's ReadFile: ~32).
+// Open+io.ReadAll (the removed foreign client's ReadFile: ~32).
 const smallFileBudget = 25

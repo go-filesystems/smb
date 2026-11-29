@@ -9,8 +9,10 @@ import (
 
 // The pipe, from the outside: the commands a client sends, in order.
 //
-// go-smb2 walks the same road in enumerate_test.go and is the judge that the
-// bytes are right. These tests are about what it never does -- calling before
+// A well-behaved client walks the same road and is the judge that the bytes
+// are right (enumerate_test.go, which used go-smb2's ListSharenames, was
+// removed in v0.22.0: the in-house client has no share enumeration). These
+// tests are about what a well-behaved client never does -- calling before
 // binding, asking for an operation that is not there, sending something that
 // is not DCE/RPC at all -- because a refusal nobody has seen is a guess.
 func pipeOpen(t *testing.T, srv *Server, user string) (*conn, uint32, [16]byte) {

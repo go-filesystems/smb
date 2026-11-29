@@ -33,7 +33,7 @@ func TestAFileGoesThereAndComesBack(t *testing.T) {
 			}
 			s, done := dial(t, addr, "alice", "hunter2")
 			defer done()
-			fs, err := s.Mount("disk")
+			fs, err := mountShare(s, "disk")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -106,7 +106,7 @@ func TestReadingAtAnOffset(t *testing.T) {
 	}
 	s, done := dial(t, addr, "alice", "hunter2")
 	defer done()
-	fs, err := s.Mount("disk")
+	fs, err := mountShare(s, "disk")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +139,7 @@ func TestAReadOnlyShareRefusesWrites(t *testing.T) {
 	}
 	s, done := dial(t, addr, "alice", "hunter2")
 	defer done()
-	fs, err := s.Mount("ro")
+	fs, err := mountShare(s, "ro")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +169,7 @@ func TestAPathCannotLeaveTheShare(t *testing.T) {
 	}
 	s, done := dial(t, addr, "alice", "hunter2")
 	defer done()
-	fs, err := s.Mount("disk")
+	fs, err := mountShare(s, "disk")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,8 +178,10 @@ func TestAPathCannotLeaveTheShare(t *testing.T) {
 	// Climbing out lands back at the root, where the file IS -- so the check
 	// is that it resolves inside rather than that it fails, which is what a
 	// filesystem does with "/../x".
-	if got, err := fs.ReadFile(`..\..\..\inside.txt`); err != nil || string(got) != "in" {
-		t.Errorf("a climbing path read %q, %v", got, err)
+	// (The in-house client refuses such a name itself, so the raw name goes
+	// on the wire through a test hook.)
+	if n, err := fs.ClientShare.TestOpenRaw(fs.ctx, `..\..\..\inside.txt`); err != nil || n != 2 {
+		t.Errorf("a climbing path opened size %d, %v", n, err)
 	}
 	// A stream name is not a path, and this server has no streams.
 	if _, err := fs.ReadFile("inside.txt:hidden:$DATA"); err == nil {
@@ -187,9 +189,7 @@ func TestAPathCannotLeaveTheShare(t *testing.T) {
 	}
 }
 
-func readdir(t *testing.T, fs interface {
-	ReadDir(string) ([]os.FileInfo, error)
-}, dir string) []string {
+func readdir(t *testing.T, fs *ownShare, dir string) []string {
 	t.Helper()
 	entries, err := fs.ReadDir(dir)
 	if err != nil {
@@ -237,7 +237,7 @@ func TestSeveralClientsOneShare(t *testing.T) {
 			defer wg.Done()
 			s, done := dial(t, addr, "alice", "hunter2")
 			defer done()
-			fs, err := s.Mount("disk")
+			fs, err := mountShare(s, "disk")
 			if err != nil {
 				t.Errorf("client %d mounting: %v", c, err)
 				return
@@ -284,7 +284,7 @@ func TestTheShareIsCaselessEvenWhenTheDriverIsNot(t *testing.T) {
 	}
 	s, done := dial(t, addr, "alice", "hunter2")
 	defer done()
-	fs, err := s.Mount("disk")
+	fs, err := mountShare(s, "disk")
 	if err != nil {
 		t.Fatal(err)
 	}

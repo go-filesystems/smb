@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	smb2 "github.com/go-filesystems/go-smb2"
 	fssmb "github.com/go-filesystems/smb"
 	"github.com/go-filesystems/smb/client"
 	"github.com/go-filesystems/smb/client/smbc"
@@ -41,15 +40,9 @@ func TestClientRefusesAServerThatCannotEncrypt(t *testing.T) {
 		t.Fatal(err)
 	}
 	auth := client.NTLM{Credentials: client.Credentials{User: "alice", Password: "hunter2"}}
-	quiet := func(string) {}
 	_, err = client.Dial(context.Background(), tg, client.Options{Auth: auth})
 	if !errors.Is(err, fssmb.ErrEncryptionRequired) {
 		t.Fatalf("Dial against a server with no encryption: %v, want ErrEncryptionRequired", err)
-	}
-	// The deprecated engine refuses it too.
-	_, err = client.Dial(context.Background(), tg, client.Options{Auth: auth, Engine: client.EngineGoSMB2, Notify: quiet})
-	if !errors.Is(err, smb2.ErrEncryptionRequired) {
-		t.Fatalf("go-smb2 engine: %v, want smb2.ErrEncryptionRequired", err)
 	}
 	var se *client.StepError
 	if !errors.As(err, &se) || se.Step != client.StepConnect {

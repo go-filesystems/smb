@@ -9,13 +9,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-filesystems/go-smb2"
-
 	fssmb "github.com/go-filesystems/smb"
 )
 
 // The reviewer-style repro of the replay: a recording proxy sits between a real
-// client (go-smb2) and the server, the client does its work, one request is
+// client and the server, the client does its work, one request is
 // captured as it went on the wire -- signed, or encrypted -- and the proxy sends
 // those very bytes again on the server's connection. A signature and an
 // authentication tag prove who made a message, not that it is new, so before the
@@ -102,13 +100,13 @@ func (r *recorder) last() []byte {
 func TestAReplayedFrameIsRefused(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
-		dialect   uint16
 		encrypted bool
 	}{
-		{"signed, 3.1.1", 0x0311, false},
-		{"signed, 3.0.2", 0x0302, false},
-		{"encrypted, 3.1.1", 0x0311, true},
-		{"encrypted, 3.0", 0x0300, true},
+		// The in-house client speaks 3.1.1 only; the 3.0 and 3.0.2 cases the
+		// foreign client made are covered server-side in credit_test.go and
+		// seq_test.go (the command sequence window), not end to end.
+		{"signed, 3.1.1", false},
+		{"encrypted, 3.1.1", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			addr, srv := serve(t)
@@ -124,15 +122,11 @@ func TestAReplayedFrameIsRefused(t *testing.T) {
 			proxy, rec := newRecorder(t, addr)
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
-			d := &smb2.Dialer{
-				Negotiator: smb2.Negotiator{SpecifiedDialect: tc.dialect, RequireMessageSigning: !tc.encrypted},
-				Initiator:  &smb2.NTLMInitiator{User: "alice", Password: "hunter2"},
-			}
-			s, err := d.Dial(ctx, proxy)
+			s, err := dialOwnOpts(ctx, proxy, fssmb.ClientOptions{User: "alice", Password: "hunter2", AllowUnencrypted: !tc.encrypted})
 			if err != nil {
 				t.Fatalf("dialing: %v", err)
 			}
-			fs, err := s.Mount("disk")
+			fs, err := s.Mount(ctx, "disk")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -142,10 +136,10 @@ func TestAReplayedFrameIsRefused(t *testing.T) {
 			defer func() {
 				short, stop := context.WithTimeout(context.Background(), 500*time.Millisecond)
 				defer stop()
-				fs.WithContext(short).Umount()
-				s.WithContext(short).Logoff()
+				fs.Close(short)
+				s.Logoff(short)
 			}()
-			if got, err := fs.ReadFile("a.txt"); err != nil || string(got) != "0123456789" {
+			if got, err := readAll(ctx, fs, "a.txt"); err != nil || string(got) != "0123456789" {
 				t.Fatalf("reading: %q %v", got, err)
 			}
 			// Let the client's last reply arrive, then capture the last request as it
