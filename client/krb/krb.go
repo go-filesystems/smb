@@ -33,7 +33,6 @@ import (
 	"github.com/jcmturner/gokrb5/v8/iana/chksumtype"
 	"github.com/jcmturner/gokrb5/v8/iana/flags"
 	"github.com/jcmturner/gokrb5/v8/iana/keyusage"
-	"github.com/jcmturner/gokrb5/v8/iana/msgtype"
 	"github.com/jcmturner/gokrb5/v8/keytab"
 	"github.com/jcmturner/gokrb5/v8/messages"
 	"github.com/jcmturner/gokrb5/v8/types"
@@ -335,9 +334,6 @@ func (i *Initiator) AcceptSecContext(sc []byte) ([]byte, error) {
 	if err := rep.Unmarshal(msg); err != nil {
 		return nil, fmt.Errorf("krb: AP-REP: %w", err)
 	}
-	if rep.MsgType != msgtype.KRB_AP_REP {
-		return nil, errors.New("krb: AP-REP has the wrong message type")
-	}
 	plain, err := crypto.DecryptEncPart(rep.EncPart, i.sess, keyusage.AP_REP_ENCPART)
 	if err != nil {
 		return nil, fmt.Errorf("krb: AP-REP does not decrypt: %w", err)
@@ -419,12 +415,9 @@ func (i *Initiator) VerifyMIC(msg, mic []byte) error {
 		msg = []byte{}
 	}
 	t.Payload = msg
-	ok, err := t.Verify(i.ctxKey, keyusage.GSSAPI_ACCEPTOR_SIGN)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return errors.New("krb: the MIC does not verify")
+	// Verify answers true whenever it answers without an error
+	if _, err := t.Verify(i.ctxKey, keyusage.GSSAPI_ACCEPTOR_SIGN); err != nil {
+		return fmt.Errorf("krb: the MIC does not verify: %w", err)
 	}
 	return nil
 }

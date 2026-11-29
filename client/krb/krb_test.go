@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/jcmturner/gokrb5/v8/crypto"
@@ -30,22 +31,33 @@ func TestSplitTokenRefusals(t *testing.T) {
 	if _, _, err := splitToken(ms); err != nil {
 		t.Errorf("the MS-KRB5 OID: %v", err)
 	}
-	bad := map[string][]byte{
-		"empty":        nil,
-		"one byte":     {0x60},
-		"wrong tag":    append([]byte{0x61}, good[1:]...),
-		"short length": {0x60, 0x82},
-		"long length":  {0x60, 0x84, 0, 0, 0, 1, 0},
-		"mismatch":     append(append([]byte{}, good...), 0),
-		"no oid":       {0x60, 0x03, 0x04, 0x01, 0x00},
-		"oid overrun":  {0x60, 0x04, 0x06, 0x7f, 0x00, 0x00},
-		"other oid":    {0x60, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x12, 0x01, 0x02, 0x03, 0x01, 0x00},
-		"no token id":  {0x60, 0x0b, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x12, 0x01, 0x02, 0x02},
+	type refusal struct {
+		b    []byte
+		text string
 	}
-	for name, b := range bad {
-		if _, _, err := splitToken(b); err == nil {
-			t.Errorf("%s: accepted", name)
+	bad := map[string]refusal{
+		"empty":         {nil, "not a GSS-API token"},
+		"one byte":      {[]byte{0x60}, "not a GSS-API token"},
+		"wrong tag":     {append([]byte{0x61}, good[1:]...), "not a GSS-API token"},
+		"short length":  {[]byte{0x60, 0x82}, "bad token length"},
+		"zero count":    {[]byte{0x60, 0x80, 0, 0}, "bad token length"},
+		"long length":   {[]byte{0x60, 0x84, 0, 0, 0, 1, 0}, "bad token length"},
+		"mismatch":      {append(append([]byte{}, good...), 0), "does not match"},
+		"no oid":        {[]byte{0x60, 0x03, 0x04, 0x01, 0x00}, "no mechanism OID"},
+		"one byte body": {[]byte{0x60, 0x01, 0x06}, "no mechanism OID"},
+		"oid overrun":   {[]byte{0x60, 0x04, 0x06, 0x7f, 0x00, 0x00}, "no mechanism OID"},
+		"other oid":     {[]byte{0x60, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x12, 0x01, 0x02, 0x03, 0x01, 0x00}, "not Kerberos"},
+		"no token id":   {[]byte{0x60, 0x0b, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x12, 0x01, 0x02, 0x02}, "too short"},
+		"one id byte":   {[]byte{0x60, 0x0c, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x12, 0x01, 0x02, 0x02, 0x01}, "too short"},
+	}
+	for name, r := range bad {
+		if _, _, err := splitToken(r.b); err == nil || !strings.Contains(err.Error(), r.text) {
+			t.Errorf("%s: %v, want %q", name, err, r.text)
 		}
+	}
+	// an OID of exactly the body's size and a token id of exactly two bytes are fine
+	if id, msg, err := splitToken([]byte{0x60, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x12, 0x01, 0x02, 0x02, 0x01, 0x00}); err != nil || id != tokIDAPReq || len(msg) != 0 {
+		t.Errorf("a token with an empty message: %x %v", id, err)
 	}
 }
 
