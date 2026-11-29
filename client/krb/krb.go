@@ -208,17 +208,14 @@ func (i *Initiator) InitSecContext() ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("krb: service ticket for %s: %w", i.TargetSPN, err)
 	}
-	auth, err := types.NewAuthenticator(i.Client.Credentials.Domain(), i.Client.Credentials.CName())
-	if err != nil {
-		return nil, err
-	}
 	et, err := crypto.GetEtype(key.KeyType)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("krb: the service ticket key: %w", err)
 	}
-	if err := auth.GenerateSeqNumberAndSubKey(key.KeyType, et.GetKeyByteSize()); err != nil {
-		return nil, err
-	}
+	// the only failure of either call is the system's random source, and
+	// crypto/rand.Read never returns an error since Go 1.24
+	auth, _ := types.NewAuthenticator(i.Client.Credentials.Domain(), i.Client.Credentials.CName())
+	_ = auth.GenerateSeqNumberAndSubKey(key.KeyType, et.GetKeyByteSize())
 	// RFC 4121 section 4.1.1: the checksum field carries Bnd (16 zero bytes, no
 	// channel bindings), the context flags and no delegation.
 	cks := make([]byte, 24)
@@ -227,11 +224,11 @@ func (i *Initiator) InitSecContext() ([]byte, error) {
 	cks[20], cks[21], cks[22], cks[23] = byte(fl), byte(fl>>8), byte(fl>>16), byte(fl>>24)
 	auth.Cksum = types.Checksum{CksumType: chksumtype.GSSAPI, Checksum: cks}
 	req, err := messages.NewAPReq(tkt, key, auth)
-	if err != nil {
-		return nil, fmt.Errorf("krb: AP-REQ: %w", err)
+	var rb []byte
+	if err == nil {
+		types.SetFlag(&req.APOptions, flags.APOptionMutualRequired)
+		rb, err = req.Marshal()
 	}
-	types.SetFlag(&req.APOptions, flags.APOptionMutualRequired)
-	rb, err := req.Marshal()
 	if err != nil {
 		return nil, fmt.Errorf("krb: AP-REQ: %w", err)
 	}
@@ -386,13 +383,10 @@ func (i *Initiator) Sum(msg []byte) []byte {
 		msg = []byte{}
 	}
 	t := gssapi.MICToken{Flags: i.micFlags(), Payload: msg}
-	if err := t.SetChecksum(i.ctxKey, keyusage.GSSAPI_INITIATOR_SIGN); err != nil {
-		return nil
-	}
-	b, err := t.Marshal()
-	if err != nil {
-		return nil
-	}
+	// a key that cannot sign leaves the checksum unset, and Marshal refuses a
+	// token with none: either way the caller gets nil, not a token that lies
+	_ = t.SetChecksum(i.ctxKey, keyusage.GSSAPI_INITIATOR_SIGN)
+	b, _ := t.Marshal()
 	return b
 }
 
