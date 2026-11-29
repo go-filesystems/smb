@@ -148,3 +148,35 @@ func TestWrongPasswordIsStepAuth(t *testing.T) {
 		}
 	}
 }
+
+func TestNoAuthenticatorAndUnknownEngineAreNamed(t *testing.T) {
+	tg := Target{Host: "127.0.0.1", Port: "1", Share: "s"}
+	if _, err := Dial(context.Background(), tg, Options{}); err == nil || !strings.Contains(err.Error(), "no authenticator") {
+		t.Errorf("no authenticator: %v", err)
+	}
+	if _, err := Dial(context.Background(), tg, Options{Auth: alice, Engine: "nope"}); err == nil || !strings.Contains(err.Error(), "unknown engine") {
+		t.Errorf("unknown engine: %v", err)
+	}
+}
+
+// The notice goes to Notify when set, and to stderr otherwise.
+func TestNoticeGoesToNotifyOrStderr(t *testing.T) {
+	var got []string
+	Options{Notify: func(m string) { got = append(got, m) }}.notice("x")
+	if len(got) != 1 || got[0] != "x" {
+		t.Errorf("Notify got %q", got)
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stderr
+	os.Stderr = w
+	Options{}.notice("to stderr")
+	os.Stderr = old
+	w.Close()
+	b, _ := io.ReadAll(r)
+	if string(b) != "to stderr\n" {
+		t.Errorf("stderr got %q", b)
+	}
+}
