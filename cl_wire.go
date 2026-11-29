@@ -512,6 +512,22 @@ func clWriteRequest(id [16]byte, off uint64, data []byte) []byte {
 	return append(b, data...)
 }
 
+// clWriteFrame builds a WRITE request ready for roundTripFrame: the length and
+// header room, then the body, in a buffer from the freelists. The caller hands
+// it to putBuf once the round trip is over.
+func clWriteFrame(id [16]byte, off uint64, data []byte) []byte {
+	const pre = 4 + headerLen
+	b := getBuf(pre + 48 + len(data))[:pre+48]
+	body := b[pre:]
+	clear(body)
+	binary.LittleEndian.PutUint16(body[0:], 49)
+	binary.LittleEndian.PutUint16(body[2:], headerLen+48)
+	binary.LittleEndian.PutUint32(body[4:], uint32(len(data)))
+	binary.LittleEndian.PutUint64(body[8:], off)
+	copy(body[16:], id[:])
+	return append(b, data...)
+}
+
 func parseWriteResp(msg []byte) (uint32, error) {
 	b, err := body(msg, 16, 17)
 	if err != nil {

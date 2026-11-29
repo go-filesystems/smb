@@ -68,7 +68,13 @@ func readFrameGrow(r io.Reader, maxLen int, bulk bool) ([]byte, error) {
 		// elsewhere, so decrypting needs no copy of the whole frame
 		first = n + frameTagRoom
 	}
-	body := make([]byte, 0, first)
+	var body []byte
+	if bulk {
+		// a client's frame: the freelists hold what an earlier response used
+		body = getBuf(first)
+	} else {
+		body = make([]byte, 0, first)
+	}
 	for len(body) < n {
 		if len(body) == cap(body) {
 			body = slices.Grow(body, min(n-len(body), len(body)))

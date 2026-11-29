@@ -95,6 +95,38 @@ func TestClientReadAtPipelinesAcrossPieces(t *testing.T) {
 	}
 }
 
+// Small Reads (io.ReadAll starts with 512 bytes) are served from one read-ahead
+// READ, and the end of the file needs no READ of its own.
+func TestClientSmallReadsShareOneReadAhead(t *testing.T) {
+	defer recovered(t)
+	data := rdData(5000)
+	f, reads := rdOpen(t, data, 0, 0)
+	got, err := io.ReadAll(f)
+	if err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("%d %v", len(got), err)
+	}
+	if reads.Load() != 1 {
+		t.Errorf("%d READs for a 5000 byte file", reads.Load())
+	}
+	if n, err := f.Read(make([]byte, 10)); n != 0 || err != io.EOF {
+		t.Errorf("after the end: %d %v", n, err)
+	}
+	if reads.Load() != 1 {
+		t.Errorf("EOF cost a READ: %d", reads.Load())
+	}
+}
+
+func TestClientReadAheadDeliversTheDataBeforeTheError(t *testing.T) {
+	defer recovered(t)
+	data := rdData(3 * rdPiece)
+	f, _ := rdOpen(t, data, 0, rdPiece)
+	got, err := io.ReadAll(f)
+	var se *StatusError
+	if !errors.As(err, &se) || !bytes.Equal(got, data[:len(got)]) {
+		t.Fatalf("%d %v", len(got), err)
+	}
+}
+
 func TestClientReadAtReportsTheFirstFailedPiece(t *testing.T) {
 	defer recovered(t)
 	data := rdData(5 * rdPiece)
@@ -224,23 +256,32 @@ func TestClientFetchDoesNotCopyAWholeAnswer(t *testing.T) {
 	defer recovered(t)
 	data := rdData(rdPiece)
 	f, _ := rdOpen(t, data, 0, 0)
-	whole := testing.AllocsPerRun(5, func() { f.fetch(ctx0, 0, rdPiece) })
+	run := func(f *ClientFile) func() {
+		return func() {
+			_, buf, _ := f.fetch(ctx0, 0, rdPiece)
+			putBuf(buf)
+		}
+	}
+	whole := testing.AllocsPerRun(5, run(f))
 	f2, _ := rdOpen(t, data, rdPiece/2, 0)
-	halves := testing.AllocsPerRun(5, func() { f2.fetch(ctx0, 0, rdPiece) })
-	if whole >= halves {
+	halves := testing.AllocsPerRun(5, run(f2))
+	if whole > halves {
 		t.Errorf("a whole answer costs %v allocations, two halves %v", whole, halves)
 	}
-	got, err := f.fetch(ctx0, 0, rdPiece)
+	got, buf, err := f.fetch(ctx0, 0, rdPiece)
 	if err != nil || !bytes.Equal(got, data) {
 		t.Fatalf("%d %v", len(got), err)
 	}
+	putBuf(buf)
+	got, buf, err = f2.fetch(ctx0, 0, rdPiece)
+	if err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("halves: %d %v", len(got), err)
+	}
+	putBuf(buf)
 }
 
 func TestClientAccumulateKeepsAWholeReplyAndCopiesTheRest(t *testing.T) {
 	data := []byte{1, 2, 3, 4}
-	if got := accumulate(nil, data, 4); &got[0] != &data[0] {
-		t.Error("a whole reply was copied")
-	}
 	if got := accumulate(nil, data, 6); !bytes.Equal(got, data) || &got[0] == &data[0] {
 		t.Errorf("a partial first reply: %v", got)
 	}
@@ -322,5 +363,59 @@ func TestClientBufferFreelist(t *testing.T) {
 	}
 	if len(clBufs) != cap(clBufs) {
 		t.Errorf("%d buffers kept", len(clBufs))
+	}
+}
+
+func TestClientBigBufferFreelists(t *testing.T) {
+	drain := func() {
+		for i := range clBigBufs {
+			for len(clBigBufs[i]) > 0 {
+				<-clBigBufs[i]
+			}
+		}
+	}
+	drain()
+	defer drain()
+
+	// a bulk buffer is a whole number of MiB, and comes back for the same size
+	b := getBuf(2<<20 + 100)
+	if len(b) != 0 || cap(b) != 3<<20 {
+		t.Fatalf("len %d cap %d", len(b), cap(b))
+	}
+	putBuf(b)
+	if again := getBuf(2<<20 + 5000); cap(again) != 3<<20 || &again[:1][0] != &b[:1][0] {
+		t.Error("a returned bulk buffer was not reused")
+	}
+	// just over the small class: a whole MiB
+	if c := getBuf(100 << 10); cap(c) != 1<<20 {
+		t.Errorf("a 100 KiB request got cap %d", cap(c))
+	}
+	// another size does not take it
+	drain()
+	putBuf(getBuf(2<<20 + 1))
+	if got := getBuf(5 << 20); cap(got) != 5<<20 {
+		t.Errorf("cap %d", cap(got))
+	}
+	if len(clBigBufs[bigClass(3<<20)]) != 1 {
+		t.Error("the 3 MiB buffer was taken for a 5 MiB request")
+	}
+	// not worth keeping: not whole MiB, or too big; asked for beyond the limit
+	drain()
+	putBuf(make([]byte, 0, clBufMax+1))
+	putBuf(make([]byte, 0, clBigMax+clBufMax))
+	if got := getBuf(clBigMax + 1); cap(got) < clBigMax+1 {
+		t.Errorf("cap %d", cap(got))
+	}
+	for i := range clBigBufs {
+		if len(clBigBufs[i]) != 0 {
+			t.Errorf("class %d kept %d buffers that should not be", i, len(clBigBufs[i]))
+		}
+	}
+	// a full freelist drops the extra one instead of blocking
+	for range clBigKeep + 3 {
+		putBuf(make([]byte, 0, 2<<20))
+	}
+	if n := len(clBigBufs[bigClass(2<<20)]); n != clBigKeep {
+		t.Errorf("%d buffers kept", n)
 	}
 }

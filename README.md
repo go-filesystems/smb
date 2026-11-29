@@ -264,13 +264,33 @@ of 6 (min-max); allocations are `runtime.MemStats` deltas of the median round.
 | create 5,000 small files | 134,751 / 9.8 MB | 74,762 / 28.3 MB |
 | read 5,000 small files | 159,751 / 59.1 MB | 424,751 / 97.7 MB |
 
-The own engine makes fewer allocations and is faster on a large read, on `du`
-and (slightly) on small creates; it is **slower on a large write** (its
-`WriteFile` is one round trip at a time and allocates about three times the
-data) and **more than twice as slow on small reads**, with 2.7 times the
-mallocs, and it allocates the whole file's size on a large read where go-smb2
-allocates 3 MB. Those three are open defects of the engine, so it does not
-replace go-smb2 yet.
+That table is the engine at `f175693` (v0.20.1): slower on a large write (one
+round trip at a time, three payload-sized allocations per chunk), 2.2 times
+slower on small reads (a READ per 512-byte `io.ReadAll` read) and allocating
+the file's size on a large read. v0.20.2 fixes the three (frames recycled, the
+request built in place, four 1 MiB writes in flight, read-ahead). Measured the
+same way on 2026-11-29 11:30 CET (7 rounds, none discarded, load 1.9-2.4):
+
+| Case (median, min-max) | go-smb2 | go-smb2 (A/A) | own engine v0.20.2 | own vs go-smb2 |
+|---|---|---|---|---|
+| read 256 MiB | 189 ms (177-212) | 180 ms (172-192) | 152 ms (143-164) | 1.25x faster |
+| write 256 MiB | 209 ms (194-231) | 199 ms (194-224) | 106 ms (98-128) | 2.0x faster |
+| `du`, 100k files | 1.61 s (1.59-1.71) | 1.61 s (1.52-1.63) | 1.22 s (1.17-1.23) | 1.3x faster |
+| create 5,000 small files | 7.38 s (7.28-7.46) | 7.47 s (7.22-7.59) | 6.85 s (6.76-6.88) | 7% faster |
+| read 5,000 small files | 1.38 s (1.33-1.41) | 1.39 s (1.35-1.44) | 1.04 s (0.99-1.08) | 1.33x faster |
+
+| Allocations (median round) | go-smb2 mallocs / bytes | own engine mallocs / bytes |
+|---|---|---|
+| read 256 MiB | 1,054 / 2.2-3.3 MB | 640 / 0.04 MB (was 756 / 269.5 MB) |
+| write 256 MiB | 1,561 / 0.13-2.2 MB | 555 / 2.1 MB (was 232 / 806.1 MB) |
+| `du`, 100k files | 256,057 / 39.4 MB | 135,041 / 33.8 MB |
+| create 5,000 small files | 134,763 / 9.8 MB | 59,762 / 1.1 MB (was 74,762 / 28.3 MB) |
+| read 5,000 small files | 159,753 / 59.1 MB | 104,752 / 53.5 MB (was 424,751 / 97.7 MB) |
+
+The engine is faster than go-smb2 on all five cases and makes fewer mallocs on
+all five. Allocation-count tests (`cl_alloc_test.go`) hold the client's heap
+per bulk read or write under 1/8 of the payload and a 4 KiB file under 25
+allocations.
 
 Reads are pipelined: `io.Copy` reaches `WriteTo`, which keeps four READs of up
 to MaxReadSize in flight on the granted credits, and frames, plain messages and

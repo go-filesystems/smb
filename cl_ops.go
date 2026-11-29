@@ -32,7 +32,8 @@ func (s *ClientShare) rt(ctx context.Context, cmd command, charge uint16, b []by
 		return r, err
 	}
 	if r.h.status != statusSuccess {
-		return r, &StatusError{op, r.h.status}
+		r.release()
+		return clResult{h: r.h}, &StatusError{op, r.h.status}
 	}
 	return r, nil
 }
@@ -46,11 +47,14 @@ func (s *ClientShare) open(ctx context.Context, p string, access, attrs, disp, o
 	if err != nil {
 		return clCreated{}, err
 	}
-	return parseCreateResp(r.msg)
+	c, err := parseCreateResp(r.msg)
+	r.release() // clCreated holds copies, nothing of the frame
+	return c, err
 }
 
 func (s *ClientShare) closeID(ctx context.Context, id [16]byte) error {
-	_, err := s.rt(ctx, cmdClose, 1, clCloseRequest(id), "CLOSE")
+	r, err := s.rt(ctx, cmdClose, 1, clCloseRequest(id), "CLOSE")
+	r.release()
 	return err
 }
 
@@ -94,6 +98,7 @@ func (s *ClientShare) ReadDir(ctx context.Context, p string) ([]ClientDirEntry, 
 			return nil, err
 		}
 		if r.h.status == statusNoMoreFiles {
+			r.release()
 			return all, nil
 		}
 		if r.h.status != statusSuccess {
@@ -104,6 +109,7 @@ func (s *ClientShare) ReadDir(ctx context.Context, p string) ([]ClientDirEntry, 
 			return nil, err
 		}
 		es, err := parseDirEntries(b)
+		r.release() // the entries hold copies of the names
 		if err != nil {
 			return nil, err
 		}
@@ -159,6 +165,13 @@ type ClientFile struct {
 	size int64
 	off  int64
 	ctx  context.Context
+
+	// Read's read-ahead: what a small Read fetched beyond what it was asked
+	// for, kept in the frame it arrived in (raBuf) until it is consumed.
+	ra    []byte
+	raBuf []byte
+	end   bool  // the file's size was reached: the next Read is io.EOF, no round trip
+	rerr  error // an error that came with data, owed after the data
 }
 
 // Open opens p for reading. ctx bounds every read made through the file.
@@ -193,7 +206,10 @@ func (f *ClientFile) chunk() int {
 // fetch reads want bytes at off, and fewer only at the end of the file. A READ
 // may never return more than was asked (parseReadResp refuses it): that is a
 // server writing past our buffer.
-func (f *ClientFile) fetch(ctx context.Context, off int64, want int) ([]byte, error) {
+//
+// The data lies in a buffer of the freelists: buf is what the caller hands to
+// putBuf once it is done with data (nil when there is nothing to hand back).
+func (f *ClientFile) fetch(ctx context.Context, off int64, want int) (data, buf []byte, err error) {
 	var out []byte
 	for len(out) < want {
 		n := uint32(min(want-len(out), int(f.s.c.maxRead)))
@@ -201,28 +217,33 @@ func (f *ClientFile) fetch(ctx context.Context, off int64, want int) ([]byte, er
 		if err != nil {
 			var se *StatusError
 			if errors.As(err, &se) && se.Status == statusEndOfFile {
-				return out, nil
+				return out, out, nil
 			}
-			return out, err
+			return out, out, err
 		}
 		data, err := parseReadResp(r.msg, n)
 		if err != nil {
-			return out, err
+			r.release()
+			return out, out, err
 		}
 		if len(data) == 0 {
-			return out, nil
+			r.release()
+			return out, out, nil
+		}
+		if out == nil && len(data) == want {
+			return data, r.buf, nil // the whole answer, handed on as it came
 		}
 		out = accumulate(out, data, want)
+		r.release()
 	}
-	return out, nil
+	return out, out, nil
 }
 
-// accumulate adds one reply to what a fetch has so far. A reply that is the
-// whole of what was wanted is kept as it is, with no copy of a piece that can
-// be 2 MiB; anything else is appended.
+// accumulate adds one reply to what a fetch has so far, in a buffer sized for
+// all of it the first time.
 func accumulate(out, data []byte, want int) []byte {
-	if out == nil && len(data) == want {
-		return data
+	if out == nil {
+		out = getBuf(want)
 	}
 	return append(out, data...)
 }
@@ -235,6 +256,19 @@ func (f *ClientFile) ReadAt(p []byte, off int64) (int, error) {
 	}
 	size := f.chunk()
 	pieces := (len(p) + size - 1) / size
+	if pieces == 1 {
+		// one READ: no goroutine, no slices, no channel
+		data, buf, err := f.fetch(f.ctx, off, len(p))
+		n := copy(p, data)
+		putBuf(buf)
+		if err != nil {
+			return n, err
+		}
+		if n < len(p) {
+			return n, io.EOF
+		}
+		return n, nil
+	}
 	got := make([]int, pieces)
 	errs := make([]error, pieces)
 	slot := make(chan struct{}, clReadWindow)
@@ -245,8 +279,9 @@ func (f *ClientFile) ReadAt(p []byte, off int64) (int, error) {
 		wg.Add(1)
 		go func() {
 			defer func() { <-slot; wg.Done() }()
-			data, err := f.fetch(f.ctx, off+int64(lo), hi-lo)
+			data, buf, err := f.fetch(f.ctx, off+int64(lo), hi-lo)
 			got[i], errs[i] = copy(p[lo:hi], data), err
+			putBuf(buf)
 		}()
 	}
 	wg.Wait()
@@ -270,9 +305,28 @@ func (f *ClientFile) WriteTo(w io.Writer) (int64, error) {
 	ctx, cancel := context.WithCancel(f.ctx)
 	defer cancel()
 	size := f.chunk()
+	var total int64
+	if len(f.ra) > 0 { // what a small Read fetched ahead goes out first
+		n, err := w.Write(f.ra)
+		total += int64(n)
+		f.off += int64(n)
+		f.ra = f.ra[n:]
+		if len(f.ra) == 0 {
+			f.dropAhead()
+		}
+		if err != nil {
+			return total, err
+		}
+		if len(f.ra) > 0 {
+			return total, io.ErrShortWrite
+		}
+	}
+	if f.end {
+		return total, f.rerr
+	}
 	type piece struct {
-		data []byte
-		err  error
+		data, buf []byte
+		err       error
 	}
 	var queue []chan piece
 	next := f.off
@@ -281,19 +335,19 @@ func (f *ClientFile) WriteTo(w io.Writer) (int64, error) {
 		next += int64(size)
 		queue = append(queue, ch)
 		go func() {
-			data, err := f.fetch(ctx, at, size)
-			ch <- piece{data, err}
+			data, buf, err := f.fetch(ctx, at, size)
+			ch <- piece{data, buf, err}
 		}()
 	}
 	for range clReadWindow {
 		issue()
 	}
-	var total int64
 	for len(queue) > 0 {
 		r := <-queue[0]
 		queue = queue[1:]
 		if len(r.data) > 0 {
 			n, err := w.Write(r.data)
+			putBuf(r.buf) // a Writer must not keep p, so the frame can be reused
 			total += int64(n)
 			f.off += int64(n)
 			if err != nil {
@@ -314,7 +368,54 @@ func (f *ClientFile) WriteTo(w io.Writer) (int64, error) {
 	return total, nil
 }
 
+// clReadAhead is the most a small Read fetches in one READ: a Read of less
+// asks the server for the rest of the file, up to this, once, instead of one
+// round trip per call (io.ReadAll starts at 512 bytes).
+const clReadAhead = 256 << 10
+
+func (f *ClientFile) dropAhead() {
+	putBuf(f.raBuf)
+	f.ra, f.raBuf = nil, nil
+}
+
 func (f *ClientFile) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if len(f.ra) == 0 && len(p) < clReadAhead && f.s.c.maxRead > 0 && !f.end {
+		rem := f.size - f.off
+		want := clReadAhead
+		if rem > 0 {
+			want = int(min(rem, int64(want)))
+		}
+		data, buf, err := f.fetch(f.ctx, f.off, min(want, int(f.s.c.maxRead)))
+		if len(data) == 0 {
+			putBuf(buf)
+			if err == nil {
+				err = io.EOF
+			}
+			return 0, err
+		}
+		f.ra, f.raBuf, f.rerr = data, buf, err
+		// the size the server reported at open is reached: the end, with no
+		// further READ to be told so
+		f.end = f.size > 0 && f.off+int64(len(data)) >= f.size || err != nil
+	}
+	if len(f.ra) > 0 {
+		n := copy(p, f.ra)
+		f.ra = f.ra[n:]
+		f.off += int64(n)
+		if len(f.ra) == 0 {
+			f.dropAhead()
+		}
+		return n, nil
+	}
+	if f.end {
+		if f.rerr != nil {
+			return 0, f.rerr
+		}
+		return 0, io.EOF
+	}
 	n, err := f.ReadAt(p, f.off)
 	f.off += int64(n)
 	if n > 0 && err == io.EOF {
@@ -324,7 +425,10 @@ func (f *ClientFile) Read(p []byte) (int, error) {
 }
 
 // Close releases the handle.
-func (f *ClientFile) Close() error { return f.s.closeID(context.WithoutCancel(f.ctx), f.id) }
+func (f *ClientFile) Close() error {
+	f.dropAhead()
+	return f.s.closeID(context.WithoutCancel(f.ctx), f.id)
+}
 
 // WriteFile creates or truncates p and writes data to it.
 func (s *ClientShare) WriteFile(ctx context.Context, p string, data []byte) error {
@@ -333,20 +437,81 @@ func (s *ClientShare) WriteFile(ctx context.Context, p string, data []byte) erro
 		return err
 	}
 	defer s.closeID(context.WithoutCancel(ctx), cr.id)
-	for off := 0; off < len(data); {
-		n := min(len(data)-off, int(s.c.maxWrite))
-		r, err := s.rt(ctx, cmdWrite, creditCharge(n), clWriteRequest(cr.id, uint64(off), data[off:off+n]), "WRITE")
+	size := int(min(int64(s.c.maxWrite), clWriteChunk))
+	if size <= 0 && len(data) > 0 {
+		return errors.New("smb: the server accepts no WRITE")
+	}
+	if len(data) <= size {
+		return s.writeRange(ctx, cr.id, 0, data)
+	}
+	// pieces of clWriteChunk, clWriteWindow of them in flight: the server
+	// decrypts and stores one while the next is encrypted here
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	slot := make(chan struct{}, clWriteWindow)
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	var first error
+	size = max(size, 1) // never a loop that does not advance
+	for off := 0; off < len(data); off += size {
+		slot <- struct{}{}
+		mu.Lock()
+		failed := first != nil
+		mu.Unlock()
+		if failed {
+			<-slot
+			break
+		}
+		piece := data[off:min(off+size, len(data))]
+		wg.Add(1)
+		go func() {
+			defer func() { <-slot; wg.Done() }()
+			if err := s.writeRange(ctx, cr.id, off, piece); err != nil {
+				mu.Lock()
+				if first == nil {
+					first = err
+					cancel()
+				}
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	return first
+}
+
+// A bulk write is cut into pieces of clWriteChunk, clWriteWindow in flight. The
+// piece leaves room in a frame of 1 MiB for the headers, so its request and its
+// sealed copy each come from (and go back to) one freelist.
+const (
+	clWriteChunk  = clBufMax - 4096
+	clWriteWindow = 4
+)
+
+// writeRange writes data at off, one WRITE after the other until the server has
+// taken all of it (a server may write less than it was sent).
+func (s *ClientShare) writeRange(ctx context.Context, id [16]byte, off int, data []byte) error {
+	for done := 0; done < len(data); {
+		n := min(len(data)-done, int(s.c.maxWrite))
+		req := clWriteFrame(id, uint64(off+done), data[done:done+n])
+		r, err := s.c.roundTripFrame(ctx, cmdWrite, s.tid, creditCharge(n), req, nil, false)
+		putBuf(req)
+		if err == nil && r.h.status != statusSuccess {
+			r.release()
+			err = &StatusError{"WRITE", r.h.status}
+		}
 		if err != nil {
 			return err
 		}
 		w, err := parseWriteResp(r.msg)
+		r.release()
 		if err != nil {
 			return err
 		}
 		if w == 0 || int(w) > n {
 			return errors.New("smb: the server wrote an impossible number of bytes")
 		}
-		off += int(w)
+		done += int(w)
 	}
 	return nil
 }

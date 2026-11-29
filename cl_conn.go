@@ -92,6 +92,7 @@ type clPending struct {
 
 type clResult struct {
 	msg []byte // the whole plaintext message, header first
+	buf []byte // the buffer msg lies in, for release; nil when there is none
 	h   header
 	err error
 }
@@ -180,6 +181,7 @@ func (c *ClientConn) readLoop() {
 // talked to any further.
 func (c *ClientConn) dispatch(frame []byte) error {
 	enc := false
+	orig := frame // the buffer the frame was read into: decrypting is in place
 	if len(frame) >= 4 && [4]byte(frame[:4]) == transformProtocolID {
 		c.mu.Lock()
 		dec, sid := c.dec, c.sid
@@ -213,13 +215,13 @@ func (c *ClientConn) dispatch(frame []byte) error {
 	c.credits = min(c.credits+int(h.credits), clCreditsMax)
 	c.cond.Broadcast()
 	if p := c.pending[h.messageID]; p != nil {
-		return c.deliver(p, h, frame, enc)
+		return c.deliver(p, h, frame, orig, enc)
 	}
 	return nil // an answer to nothing we wait for (a cancelled request)
 }
 
 // deliver hands a checked response to the request it answers; c.mu is held.
-func (c *ClientConn) deliver(p *clPending, h header, frame []byte, enc bool) error {
+func (c *ClientConn) deliver(p *clPending, h header, frame, orig []byte, enc bool) error {
 	if h.command != p.cmd {
 		return fmt.Errorf("smb: %s answered with %s", p.cmd, h.command)
 	}
@@ -238,7 +240,7 @@ func (c *ClientConn) deliver(p *clPending, h header, frame []byte, enc bool) err
 		}
 	}
 	delete(c.pending, h.messageID)
-	p.ch <- clResult{msg: frame, h: h}
+	p.ch <- clResult{msg: frame, buf: orig, h: h}
 	return nil
 }
 
@@ -252,10 +254,45 @@ var clPendingPool = sync.Pool{New: func() any { return &clPending{ch: make(chan 
 // hundred bytes every time, and a channel of slices holds them without boxing.
 var clBufs = make(chan []byte, 32)
 
-const clBufMax = 1 << 20 // larger buffers are left to the collector
+const (
+	clBufMax   = 1 << 20  // the unit of the big freelists
+	clSmallMax = 32 << 10 // larger buffers go to them, up to clBigMax
+)
+
+// The bulk buffers: a 1 MiB WRITE, the frame of a 2 MiB READ and the sealed
+// copy of either are 1 to 3 MiB each, so a freelist per whole number of MiB
+// (a small buffer does not stand in for a large request, and the other way
+// round) keeps them alive from one chunk to the next instead of leaving 1x to
+// 3x the payload to the collector. At most clBigKeep buffers of a size stay
+// idle, and nothing above clBigMax does.
+const (
+	clBigMax  = 8 << 20
+	clBigKeep = 6
+)
+
+var clBigBufs = func() (l [clBigMax >> 20]chan []byte) {
+	for i := range l {
+		l[i] = make(chan []byte, clBigKeep)
+	}
+	return
+}()
+
+// bigClass is the freelist of a buffer of n bytes: whole MiB, rounded up.
+func bigClass(n int) int { return (n+clBufMax-1)>>20 - 1 }
 
 // getBuf returns an empty buffer with room for n bytes.
 func getBuf(n int) []byte {
+	if n > clSmallMax {
+		if n > clBigMax {
+			return make([]byte, 0, n)
+		}
+		select {
+		case b := <-clBigBufs[bigClass(n)]:
+			return b[:0]
+		default:
+		}
+		return make([]byte, 0, (bigClass(n)+1)<<20)
+	}
 	select {
 	case b := <-clBufs:
 		if cap(b) >= n {
@@ -268,7 +305,19 @@ func getBuf(n int) []byte {
 
 // putBuf returns a buffer nothing refers to any more.
 func putBuf(b []byte) {
-	if cap(b) == 0 || cap(b) > clBufMax {
+	c := cap(b)
+	if c > clSmallMax {
+		// only what getBuf made: a whole number of MiB
+		if c > clBigMax || c&(clBufMax-1) != 0 {
+			return
+		}
+		select {
+		case clBigBufs[bigClass(c)] <- b[:0]:
+		default:
+		}
+		return
+	}
+	if c == 0 {
 		return
 	}
 	select {
@@ -277,12 +326,29 @@ func putBuf(b []byte) {
 	}
 }
 
+// release hands the frame a response arrived in back to the freelists. The
+// response (msg and whatever was sliced from it) must not be used afterwards.
+func (r clResult) release() { putBuf(r.buf) }
+
 func creditCharge(n int) uint16 { return uint16(max(1, (n+clChunk-1)/clChunk)) }
 
 // roundTrip sends one request and waits for its response. pre, when not nil, is
 // a pre-authentication hash the request is folded into before it is sent and a
 // response is folded into when it is not the last (or always, hashAll).
 func (c *ClientConn) roundTrip(ctx context.Context, cmd command, tid uint32, charge uint16, bodyB []byte, pre *[]byte, hashAll bool) (clResult, error) {
+	plain := getBuf(4 + headerLen + len(bodyB))
+	defer func() { putBuf(plain) }()
+	frame := append(plain, make([]byte, 4+headerLen)...)
+	frame = append(frame, bodyB...)
+	return c.roundTripFrame(ctx, cmd, tid, charge, frame, pre, hashAll)
+}
+
+// roundTripFrame is roundTrip for a caller that built the request in place:
+// frame is the 4-byte length, room for the header (its contents are ignored,
+// it is written here), then the body. A bulk WRITE is built so, in a buffer of
+// its own, with no second copy of the payload to put a header in front of it.
+// The caller keeps frame and may reuse it once this returns.
+func (c *ClientConn) roundTripFrame(ctx context.Context, cmd command, tid uint32, charge uint16, frame []byte, pre *[]byte, hashAll bool) (clResult, error) {
 	cost := max(int(charge), 1)
 	c.mu.Lock()
 	if c.err == nil && ctx.Err() == nil && c.credits < cost {
@@ -313,10 +379,8 @@ func (c *ClientConn) roundTrip(ctx context.Context, cmd command, tid uint32, cha
 	enc := c.enc
 	c.mu.Unlock()
 
-	plain := getBuf(4 + headerLen + len(bodyB))
-	defer func() { putBuf(plain) }()
-	frame := append(plain, make([]byte, 4+headerLen)...)
 	msg := frame[4:]
+	clear(msg[:headerLen])
 	copy(msg, protocolID[:])
 	binary.LittleEndian.PutUint16(msg[offStructSize:], headerLen)
 	if cmd != cmdNegotiate {
@@ -327,8 +391,6 @@ func (c *ClientConn) roundTrip(ctx context.Context, cmd command, tid uint32, cha
 	binary.LittleEndian.PutUint64(msg[offMessageID:], id)
 	binary.LittleEndian.PutUint32(msg[offTreeID:], tid)
 	binary.LittleEndian.PutUint64(msg[offSessionID:], sid)
-	frame = append(frame, bodyB...)
-	msg = frame[4:]
 	switch {
 	case p.wantEnc:
 		frame = c.seal(enc, sid, msg)
