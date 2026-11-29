@@ -55,6 +55,7 @@ func TestKerberosSetupTiming(t *testing.T) {
 			}{
 				{"own", a, smbclient.EngineOwn},
 				{"go-smb2", go2Krb5{cl, krbSPN}, smbclient.EngineGoSMB2},
+				{"own-AA", a, smbclient.EngineOwn}, // A/A control: same engine again, the noise floor
 			}
 			for round := 0; round < rounds; round++ {
 				for i := range engines {
