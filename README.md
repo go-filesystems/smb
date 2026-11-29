@@ -213,7 +213,7 @@ smbc check --credentials-file ~/.smbcred //nas/data
   opts out, stays signed, and prints a warning. Checked against Samba 4.22 with
   `server smb encrypt = required` and `desired` (`SMB_SAMBA_INTEROP=1 go test
   -run TestSambaEncryption`, needs docker). Authentication is an interface
-  (`client.Authenticator`); Kerberos plugs in there.
+  (`client.Authenticator`); Kerberos plugs in there (`client/krb`).
 - Everything a server names is bounded: directory entries, walk size and depth,
   volume sizes (overflow refused), names with separators or `..` dropped.
 
@@ -231,8 +231,27 @@ selectable for **one release** and **will be removed in the next minor release
 Selecting it prints a deprecation notice (a `smbc: warning:` line on stderr;
 `Options.Notify` receives it in the library, default stderr). Encryption stays
 required on both engines and `--allow-unencrypted` still warns. The in-house
-engine supports NTLMv2 only; a custom `client.Authenticator` needs `go-smb2`
-until Kerberos lands in the in-house engine.
+engine supports NTLMv2 and, since v0.21.1, Kerberos (below); any other custom
+`client.Authenticator` works on it too, through its `Initiator`.
+
+### Kerberos on the in-house engine (v0.21.1)
+
+The SPNEGO exchange is driven by any `client.Initiator`, over several legs,
+with the mechListMIC checked and the session key taken from the initiator.
+Package `client/krb` is the Kerberos `Authenticator` (a separate package, so
+the core module has no Kerberos dependency): `krb.FromCCache(path, krb5conf)`,
+`krb.FromKeytab(keytab, user, realm, krb5conf)` or `krb.New(gokrb5Client)`; the
+SPN is `cifs/<host>`.
+
+```go
+a, _ := krb.FromCCache("", "") // KRB5CCNAME
+ses, err := client.Dial(ctx, target, client.Options{Auth: a})
+```
+
+Tested against the in-repo server, against a go-authn/kdc v0.13.0, and against
+Samba 4.22.11 with an MIT krb5 KDC 1.21.3 (signed and encrypted; a wrong
+server key is refused with `STATUS_LOGON_FAILURE`): `SMB_INTEROP=1 go test .`
+in `interop/` (needs docker). Heimdal is not tested.
 
 ### The in-house engine
 

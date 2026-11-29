@@ -125,7 +125,7 @@ func TestDialRefusesBeforeConnecting(t *testing.T) {
 		o    Options
 		want string
 	}{
-		{"own, not NTLM", Options{Auth: failAuth{}}, "NTLM only"},
+		{"own, initiator fails", Options{Auth: failAuth{}}, "no initiator"},
 		{"own, no user", Options{Auth: NTLM{}}, "no user name"},
 		{"go-smb2, initiator fails", Options{Auth: failAuth{}, Engine: EngineGoSMB2, Notify: func(string) {}}, "no initiator"},
 	} {

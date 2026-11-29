@@ -157,13 +157,15 @@ func Dial(ctx context.Context, t Target, o Options) (*Session, error) {
 		if init, err = o.Auth.Initiator(t.Host); err != nil {
 			return nil, &StepError{StepAuth, err}
 		}
-	} else {
-		c, ok := o.Auth.(credentialed)
-		if !ok {
-			return nil, &StepError{StepAuth, errors.New("the in-house engine supports NTLM only: use NTLM, or select Engine go-smb2")}
-		}
+	} else if c, ok := o.Auth.(credentialed); ok {
+		// NTLM has its own, verified exchange in the engine
 		if cr = c.credentials(); cr.User == "" {
 			return nil, &StepError{StepAuth, errors.New("no user name")}
+		}
+	} else {
+		// any other Authenticator (Kerberos): its Initiator is driven through SPNEGO
+		if init, err = o.Auth.Initiator(t.Host); err != nil {
+			return nil, &StepError{StepAuth, err}
 		}
 	}
 	parent := ctx
@@ -184,7 +186,7 @@ func Dial(ctx context.Context, t Target, o Options) (*Session, error) {
 	if eng == EngineGoSMB2 {
 		s, err = dialGS2(ctx, t, o, conn, init)
 	} else {
-		s, err = dialOwn(ctx, t, o, conn, cr)
+		s, err = dialOwn(ctx, t, o, conn, cr, init)
 	}
 	if err != nil {
 		return nil, err

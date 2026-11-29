@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.21.1
+
+- **Kerberos on the in-house engine.** SPNEGO is now multi-leg and driven by
+  any `client.Initiator` (mechListMIC handled, session key from the initiator;
+  NTLM unchanged). New package `client/krb`: an `Authenticator` from a ccache,
+  a keytab or a gokrb5 client, SPN `cifs/<host>`; the core module takes no
+  Kerberos dependency. Fuzz targets and corpus for the new parsing.
+- Tested against the in-repo server, go-authn/kdc v0.13.0, and Samba 4.22.11
+  with MIT krb5 KDC 1.21.3 (`interop/`, `SMB_INTEROP=1`, docker): signed,
+  encrypted, and a wrong server key refused.
+- go-smb2 is still deprecated and still removed in v0.22.0; it is no longer
+  needed for Kerberos or a custom Authenticator.
+
 ## v0.21.0
 
 - **Behaviour change: the in-house engine is the default** of `client.Dial` and

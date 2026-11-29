@@ -74,11 +74,16 @@ func (o Options) notice(msg string) {
 
 type ownSession struct{ c *smb.ClientConn }
 
-func dialOwn(ctx context.Context, t Target, o Options, conn net.Conn, c Credentials) (session, error) {
-	cc, err := smb.ClientDial(ctx, conn, smb.ClientOptions{User: c.User, Password: c.Password, Domain: c.Domain, Host: t.Host, AllowUnencrypted: o.AllowUnencrypted})
+func dialOwn(ctx context.Context, t Target, o Options, conn net.Conn, c Credentials, init Initiator) (session, error) {
+	so := smb.ClientOptions{User: c.User, Password: c.Password, Domain: c.Domain, Host: t.Host, AllowUnencrypted: o.AllowUnencrypted}
+	if init != nil {
+		so.GSS = init // smb2.Initiator has the method set of smb.GSSInitiator
+	}
+	cc, err := smb.ClientDial(ctx, conn, so)
 	if err != nil {
 		var se *smb.StatusError
-		if errors.As(err, &se) && se.Command == "SESSION_SETUP" {
+		var ge *smb.GSSError
+		if errors.As(err, &ge) || (errors.As(err, &se) && se.Command == "SESSION_SETUP") {
 			return nil, &StepError{StepAuth, err}
 		}
 		return nil, &StepError{StepConnect, err}
