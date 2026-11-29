@@ -42,12 +42,12 @@ func (sh *Share) Du(ctx context.Context, root string, o DuOptions) (int64, error
 	if jobs <= 0 {
 		jobs = 8
 	}
-	st, err := sh.sh.WithContext(ctx).Stat(root)
+	size, isDir, err := sh.m.stat(ctx, root)
 	if err != nil {
 		return 0, err
 	}
-	if !st.IsDir() {
-		n := max(st.Size(), 0)
+	if !isDir {
+		n := max(size, 0)
 		if o.Visit != nil {
 			o.Visit(DuEntry{root, n})
 		}

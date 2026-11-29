@@ -114,14 +114,14 @@ func Check(ctx context.Context, t Target, o Options) Report {
 		probe = join(name, ".smbc-check-"+hex.EncodeToString(b[:]))
 		data := make([]byte, probeSize)
 		rand.Read(data)
-		if err := share.sh.WriteFile(probe, data, 0o600); err != nil {
+		if err := share.m.writeFile(share.ctx, probe, data); err != nil {
 			return err
 		}
 		probeData = data
 		return nil
 	})
 	run(StepWriteVerify, func() error {
-		return verifyProbe(func() (io.ReadCloser, error) { return share.sh.Open(probe) }, probeData, share.limits.MaxProbeRead)
+		return verifyProbe(func() (io.ReadCloser, error) { return share.m.open(share.ctx, probe) }, probeData, share.limits.MaxProbeRead)
 	})
 	// The delete runs even when the verify failed, so a probe file is not left
 	// behind; it is reported skipped only when nothing was ever created.
@@ -129,8 +129,8 @@ func Check(ctx context.Context, t Target, o Options) Report {
 		fail = false
 	}
 	run(StepWriteDelete, func() error {
-		return removeProbe(probe, func() error { return share.sh.Remove(probe) }, func() error {
-			_, err := share.sh.Stat(probe)
+		return removeProbe(probe, func() error { return share.m.remove(share.ctx, probe) }, func() error {
+			_, _, err := share.m.stat(share.ctx, probe)
 			return err
 		})
 	})

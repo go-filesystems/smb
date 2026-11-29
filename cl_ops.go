@@ -138,7 +138,13 @@ type ClientFsInfo struct {
 
 // Statfs reads FileFsFullSizeInformation through the share's root.
 func (s *ClientShare) Statfs(ctx context.Context) (ClientFsInfo, error) {
-	cr, err := s.open(ctx, "", accReadAttributes|accSynchronize, 0, uint32(dispOpen), optDirectory)
+	return s.StatfsAt(ctx, "")
+}
+
+// StatfsAt reads the volume size through the directory p; a path that does not
+// exist is an error, as for Stat.
+func (s *ClientShare) StatfsAt(ctx context.Context, p string) (ClientFsInfo, error) {
+	cr, err := s.open(ctx, p, accReadAttributes|accSynchronize, 0, uint32(dispOpen), optDirectory)
 	if err != nil {
 		return ClientFsInfo{}, err
 	}

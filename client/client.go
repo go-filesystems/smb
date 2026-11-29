@@ -2,16 +2,16 @@
 // any other SMB server: connect, authenticate (pluggable), mount a share, list,
 // size, walk and probe it.
 //
-// The protocol engine is github.com/go-filesystems/go-smb2, a fork of
-// github.com/cloudsoda/go-smb2 (this module's test client too); this package
-// adds what a tool needs on top of it: a name parser that refuses traversal,
-// credential loading from a mode-checked file or a systemd credential (never
-// from a flag or an environment variable), signing required, a bounded walk,
-// and a connect / tree / read / write probe that names the step that failed.
-// SMB 3.1.1 is negotiated first. Encryption is required by default
-// (Options.AllowUnencrypted opts out): the module's own fork of go-smb2,
-// github.com/go-filesystems/go-smb2, adds the Negotiator.RequireEncryption
-// this relies on.
+// The protocol engine is this module's in-house SMB 3.1.1 client (the default
+// since v0.21.0). The go-smb2 fork, github.com/go-filesystems/go-smb2, stays
+// selectable with Options.Engine = EngineGoSMB2 for one release, prints a
+// deprecation notice, and is removed in the next minor release. This package
+// adds what a tool needs on top of an engine: a name parser that refuses
+// traversal, credential loading from a mode-checked file or a systemd
+// credential (never from a flag or an environment variable), signing
+// required, a bounded walk, and a connect / tree / read / write probe that
+// names the step that failed. Encryption is required by default
+// (Options.AllowUnencrypted opts out) on both engines.
 package client
 
 import (
@@ -94,6 +94,12 @@ type Options struct {
 	// asks, and Dial fails with a StepConnect error wrapping
 	// smb2.ErrEncryptionRequired when the server cannot encrypt.
 	AllowUnencrypted bool
+	// Engine selects the protocol engine. The zero value is EngineOwn, the
+	// in-house engine. EngineGoSMB2 is deprecated, prints DeprecationNotice
+	// and goes in the next minor release.
+	Engine Engine
+	// Notify receives the deprecation notice (default: a line on os.Stderr).
+	Notify func(msg string)
 }
 
 // Limits are the bounds applied to anything a server names.
@@ -122,7 +128,8 @@ func (l Limits) withDefaults() Limits {
 
 // Session is an authenticated connection to a server.
 type Session struct {
-	s      *smb2.Session
+	s      session
+	ctx    context.Context
 	limits Limits
 }
 
@@ -137,9 +144,27 @@ func Dial(ctx context.Context, t Target, o Options) (*Session, error) {
 	if dial == nil {
 		dial = (&net.Dialer{}).DialContext
 	}
-	init, err := o.Auth.Initiator(t.Host)
+	eng, err := ParseEngine(string(o.Engine))
 	if err != nil {
-		return nil, &StepError{StepAuth, err}
+		return nil, &StepError{StepConnect, err}
+	}
+	if eng == EngineGoSMB2 {
+		o.notice(DeprecationNotice)
+	}
+	var init Initiator
+	var cr Credentials
+	if eng == EngineGoSMB2 {
+		if init, err = o.Auth.Initiator(t.Host); err != nil {
+			return nil, &StepError{StepAuth, err}
+		}
+	} else {
+		c, ok := o.Auth.(credentialed)
+		if !ok {
+			return nil, &StepError{StepAuth, errors.New("the in-house engine supports NTLM only: use NTLM, or select Engine go-smb2")}
+		}
+		if cr = c.credentials(); cr.User == "" {
+			return nil, &StepError{StepAuth, errors.New("no user name")}
+		}
 	}
 	parent := ctx
 	ct := o.ConnectTimeout
@@ -155,50 +180,47 @@ func Dial(ctx context.Context, t Target, o Options) (*Session, error) {
 	if err != nil {
 		return nil, &StepError{StepConnect, err}
 	}
-	d := &smb2.Dialer{
-		Negotiator: smb2.Negotiator{RequireMessageSigning: true, RequireEncryption: !o.AllowUnencrypted},
-		Initiator:  init,
+	var s session
+	if eng == EngineGoSMB2 {
+		s, err = dialGS2(ctx, t, o, conn, init)
+	} else {
+		s, err = dialOwn(ctx, t, o, conn, cr)
 	}
-	s, err := d.DialConn(ctx, conn, t.Addr())
 	if err != nil {
-		conn.Close()
-		var re *smb2.ResponseError
-		if errors.As(err, &re) {
-			return nil, &StepError{StepAuth, err}
-		}
-		return nil, &StepError{StepConnect, err}
+		return nil, err
 	}
-	return &Session{s: s.WithContext(parent), limits: o.Limits.withDefaults()}, nil
+	return &Session{s: s, ctx: parent, limits: o.Limits.withDefaults()}, nil
 }
 
 // Encrypted reports whether the session's requests are sent encrypted.
-func (s *Session) Encrypted() bool { return s.s.Encrypted() }
+func (s *Session) Encrypted() bool { return s.s.encrypted() }
 
 // Close logs off.
-func (s *Session) Close() error { return s.s.Logoff() }
+func (s *Session) Close() error { return s.s.close() }
 
 // Share is a mounted share (a tree connect).
 type Share struct {
-	sh     *smb2.Share
+	m      mount
+	ctx    context.Context
 	limits Limits
 }
 
 // Mount tree-connects share.
 func (s *Session) Mount(share string) (*Share, error) {
-	sh, err := s.s.Mount(share)
+	m, err := s.s.mount(share)
 	if err != nil {
 		return nil, &StepError{StepTree, err}
 	}
-	return &Share{sh: sh, limits: s.limits}, nil
+	return &Share{m: m, ctx: s.ctx, limits: s.limits}, nil
 }
 
 // Close unmounts.
-func (sh *Share) Close() error { return sh.sh.Umount() }
+func (sh *Share) Close() error { return sh.m.close() }
 
 // WithContext binds every later call to ctx.
 func (sh *Share) WithContext(ctx context.Context) *Share {
 	c := *sh
-	c.sh = sh.sh.WithContext(ctx)
+	c.ctx = ctx
 	return &c
 }
 
@@ -224,12 +246,7 @@ func validName(n string) bool {
 // an unsafe name (separator, "..") are dropped, as a server must not be able to
 // steer a walk out of the directory.
 func (sh *Share) ReadDir(path string) ([]Entry, error) {
-	f, err := sh.sh.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	return readEntries(f, path, sh.limits.MaxDirEntries)
+	return sh.m.readDir(sh.ctx, path, sh.limits.MaxDirEntries)
 }
 
 type dirReader interface {
@@ -286,11 +303,7 @@ var ErrBadFSInfo = errors.New("the server returned inconsistent volume sizes")
 // unit above 1 GiB or counts that read as negative (the wire field is signed)
 // are refused rather than reported.
 func (sh *Share) Statfs(path string) (FSInfo, error) {
-	fi, err := sh.sh.Statfs(path)
-	if err != nil {
-		return FSInfo{}, err
-	}
-	return fsInfoOf(fi.BlockSize(), fi.TotalBlockCount(), fi.FreeBlockCount(), fi.AvailableBlockCount())
+	return sh.m.statfs(sh.ctx, path)
 }
 
 func fsInfoOf(unit, total, free, avail uint64) (FSInfo, error) {
