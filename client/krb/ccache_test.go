@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -203,6 +204,9 @@ func TestLoadCCacheErrors(t *testing.T) {
 	exact := writeFile(t, d, "exact", make([]byte, maxCCache))
 	if _, err := loadCCache(exact); err == nil || strings.Contains(err.Error(), "larger than") {
 		t.Errorf("a cache of exactly the bound is read, then refused as malformed: %v", err)
+	}
+	if runtime.GOOS == "windows" {
+		return // a colon is not a legal file name character there; the drive letter case is every other test
 	}
 	// a name with a colon that is not an absolute path is another cache type,
 	// even when a file of that name exists

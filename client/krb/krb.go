@@ -21,6 +21,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -116,7 +117,7 @@ func ccachePath() string {
 // file panics it, jcmturner/gokrb5#524), so a panic is turned into an error
 // here: the file is the user's own, but a half-written cache is an everyday event.
 func loadCCache(path string) (cc *credentials.CCache, err error) {
-	if strings.Contains(path, ":") && !strings.HasPrefix(path, "/") {
+	if strings.Contains(path, ":") && !filepath.IsAbs(path) {
 		return nil, fmt.Errorf("krb: credential cache %q: only FILE caches are supported", path)
 	}
 	f, err := os.Open(path)
