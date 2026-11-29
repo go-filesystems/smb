@@ -43,6 +43,8 @@ type ClientOptions struct {
 	AllowUnencrypted bool
 
 	ciphers []uint16 // test seam (export_test.go): the ciphers to offer
+	dialect uint16   // test seam (export_test.go): offer this dialect alone; 0 is 3.1.1
+	keepKey bool     // test seam (export_test.go): keep the session key, so a test can derive the rest itself
 }
 
 const (
@@ -76,6 +78,9 @@ type ClientConn struct {
 	maxRead  uint32
 	maxWrite uint32
 	preauth  []byte
+	negGuid  [16]byte // what a pre-3.1.1 NEGOTIATE said, for VALIDATE_NEGOTIATE_INFO
+	negCaps  uint32
+	kdfKey   []byte // the session key; only under the keepKey test seam
 	frameMax atomic.Int64
 
 	ready     bool // the session is established: sign or encrypt
@@ -453,6 +458,9 @@ func (c *ClientConn) negotiate(ctx context.Context) error {
 	rand.Read(guid[:])
 	salt := make([]byte, 32)
 	rand.Read(salt)
+	if c.o.dialect != 0 && c.o.dialect != dialect311 {
+		return c.negotiateLegacy(ctx, c.o.dialect, guid)
+	}
 	ciphers := []uint16{cipherAES128GCM, cipherAES128CCM, cipherAES256GCM, cipherAES256CCM}
 	signs := []uint16{signIDAESGMAC, signIDAESCMAC}
 	if c.o.ciphers != nil {
@@ -504,6 +512,51 @@ func (c *ClientConn) negotiate(ctx context.Context) error {
 	c.mu.Lock()
 	c.dialect, c.sigAlg, c.caps = dialect311, sigAlgoFor(dialect311, signID), nr.caps
 	c.preauth = pre
+	c.maxTrans, c.maxRead, c.maxWrite = nr.maxTrans, nr.maxRead, nr.maxWrite
+	c.mu.Unlock()
+	big := int64(max(nr.maxTrans, nr.maxRead, nr.maxWrite))
+	c.frameMax.Store(min(max(big, clChunk), maxMessageLen) + 4096)
+	return nil
+}
+
+// negotiateLegacy is the test seam's NEGOTIATE for 2.1, 3.0 and 3.0.2: the one
+// dialect, no contexts, no pre-authentication hash. 3.x offers the encryption
+// capability and, when the server answers with it, encrypts with AES-128-CCM, the
+// only cipher those dialects have ([MS-SMB2] 2.2.3, 3.1.4.3).
+func (c *ClientConn) negotiateLegacy(ctx context.Context, d uint16, guid [16]byte) error {
+	var caps uint32
+	if d >= dialect300 {
+		caps = capLargeMTU | capEncryption
+	}
+	r, err := c.roundTrip(ctx, cmdNegotiate, 0, 0, clNegotiateRequest([]uint16{d}, signingEnabled|signingRequired, caps, guid, nil, 0), nil, false)
+	if err != nil {
+		return err
+	}
+	if r.h.status != statusSuccess {
+		return &StatusError{"NEGOTIATE", r.h.status}
+	}
+	nr, err := parseNegotiateResp(r.msg)
+	if err != nil {
+		return err
+	}
+	if nr.dialect != d {
+		return fmt.Errorf("smb: the server chose dialect %#04x, which was not offered", nr.dialect)
+	}
+	if nr.ctxCount != 0 {
+		return errors.New("smb: negotiate contexts in a pre-3.1.1 response")
+	}
+	if d >= dialect300 && nr.caps&capEncryption != 0 {
+		c.cipherID = cipherAES128CCM
+	}
+	if c.cipherID == cipherNone && !c.o.AllowUnencrypted {
+		return ErrEncryptionRequired
+	}
+	if nr.secMode&signingEnabled == 0 && nr.secMode&signingRequired == 0 {
+		return errors.New("smb: the server does not sign")
+	}
+	c.mu.Lock()
+	c.dialect, c.sigAlg, c.caps = d, sigAlgoFor(d, signIDAESCMAC), nr.caps
+	c.negGuid, c.negCaps = guid, caps
 	c.maxTrans, c.maxRead, c.maxWrite = nr.maxTrans, nr.maxRead, nr.maxWrite
 	c.mu.Unlock()
 	big := int64(max(nr.maxTrans, nr.maxRead, nr.maxWrite))
@@ -567,7 +620,7 @@ func (c *ClientConn) finishSession(r clResult, nt *clNTLM, pre []byte) error {
 	if flags&0x3 != 0 { // IS_GUEST, IS_NULL: no session key, nothing to sign with
 		return errors.New("smb: the server gave a guest or anonymous session, not an authenticated one")
 	}
-	key := signingKeyFor(dialect311, nt.exported, pre)
+	key := signingKeyFor(c.dialect, nt.exported, pre)
 	// (a response that does not carry the signed flag cannot verify either: the
 	// signature covers the flags)
 	if !verifyMessage(c.sigAlg, key, r.msg) {
@@ -593,6 +646,9 @@ func (c *ClientConn) finishSession(r clResult, nt *clNTLM, pre []byte) error {
 		return errors.New("smb: the server's mechListMIC is wrong")
 	}
 	c.installKeys(key, nt.exported, pre, flags)
+	if c.o.keepKey {
+		c.kdfKey = slices.Clone(nt.exported)
+	}
 	return nil
 }
 
@@ -602,8 +658,13 @@ func (c *ClientConn) installKeys(signKey, kdfKey, pre []byte, flags uint16) {
 	var enc, dec cipher.AEAD
 	if c.cipherID != cipherNone {
 		bits := cipherKeyBits(c.cipherID)
-		enc = mustAEAD(c.cipherID, kdf(kdfKey, "SMBC2SCipherKey\x00", string(pre), bits))
-		dec = mustAEAD(c.cipherID, kdf(kdfKey, "SMBS2CCipherKey\x00", string(pre), bits))
+		if c.dialect == dialect311 {
+			enc = mustAEAD(c.cipherID, kdf(kdfKey, "SMBC2SCipherKey\x00", string(pre), bits))
+			dec = mustAEAD(c.cipherID, kdf(kdfKey, "SMBS2CCipherKey\x00", string(pre), bits))
+		} else { // [MS-SMB2] 3.2.5.3.1: the client's EncryptionKey is the server's "ServerIn "
+			enc = mustAEAD(c.cipherID, kdf(kdfKey, "SMB2AESCCM\x00", "ServerIn \x00", bits))
+			dec = mustAEAD(c.cipherID, kdf(kdfKey, "SMB2AESCCM\x00", "ServerOut\x00", bits))
+		}
 	}
 	c.mu.Lock()
 	c.signKey, c.enc, c.dec = signKey, enc, dec

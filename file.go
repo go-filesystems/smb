@@ -52,6 +52,10 @@ type openFile struct {
 	dir           bool
 	deleteOnClose bool
 
+	// access is the DesiredAccess the CREATE asked for, generic bits expanded
+	// (see grantedAccess); a server-side copy checks it (copychunk.go).
+	access uint32
+
 	// ro is read-only for THIS handle: the share's own answer plus the one
 	// for the user who connected the tree (see access.go). Every refusal and
 	// every read-only bit in a reply reads this rather than share.ro, so two
@@ -216,7 +220,7 @@ func (c *conn) create(h header, body []byte, msg []byte) ([]byte, error) {
 	if tc.ro && options&optDeleteOnClose != 0 {
 		return errorResponse(h, statusAccessDenied), nil
 	}
-	of := &openFile{path: p, share: sh, ro: tc.ro, dir: dir, deleteOnClose: options&optDeleteOnClose != 0, session: h.sessionID, tree: h.treeID}
+	of := &openFile{path: p, share: sh, access: grantedAccess(binary.LittleEndian.Uint32(body[24:])), ro: tc.ro, dir: dir, deleteOnClose: options&optDeleteOnClose != 0, session: h.sessionID, tree: h.treeID}
 	if !dir {
 		if o, canOpen := sh.fsys.(filesystem.Opener); canOpen {
 			if f, err := o.OpenFile(p); err == nil {

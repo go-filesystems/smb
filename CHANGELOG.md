@@ -1,5 +1,24 @@
 # Changelog
 
+## v0.22.1
+
+- **Server-side copy now follows MS-SMB2 3.3.5.15.6 where it did not.**
+  - A zero-length chunk, and an input shorter than SRV_COPYCHUNK_COPY, are
+    refused with STATUS_INVALID_PARAMETER and the limits (256, 1 MiB, 16 MiB)
+    in the output, as an over-limit request already was.
+  - A MaxOutputResponse below 12 is STATUS_INVALID_PARAMETER.
+  - The handles' access is checked: STATUS_ACCESS_DENIED when the source was
+    not opened with FILE_READ_DATA, the target with FILE_WRITE_DATA or
+    FILE_APPEND_DATA, or (FSCTL_SRV_COPYCHUNK only) the target with
+    FILE_READ_DATA. Generic and MAXIMUM_ALLOWED access are expanded.
+- Tests: the end-to-end coverage lost with go-smb2 is back, without a public
+  API (a test-only client seam offers one lower dialect): 2.1, 3.0 and 3.0.2
+  through NEGOTIATE, SESSION_SETUP, TREE_CONNECT, CREATE, WRITE, READ, CLOSE
+  with every message checked against signing and AES-128-CCM keys derived in
+  the test from the specification; VALIDATE_NEGOTIATE_INFO valid and
+  tampered; FSCTL_SRV_COPYCHUNK limits and refusals; NetrShareEnum over
+  IPC$ srvsvc (issues #94, #95).
+
 ## v0.22.0
 
 - **Breaking: the go-smb2 engine is removed**, as announced in v0.21.0. The

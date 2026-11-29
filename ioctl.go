@@ -126,6 +126,10 @@ func (c *conn) ioctl(h header, body []byte, msg []byte) ([]byte, error) {
 		if inOff < 0 || inLen < 0 || inOff+inLen > len(msg) {
 			return errorResponse(h, statusInvalidParameter), nil
 		}
+		// 3.3.5.15.6: a response that cannot hold the 12-byte answer is refused.
+		if binary.LittleEndian.Uint32(body[44:]) < 12 {
+			return errorResponse(h, statusInvalidParameter), nil
+		}
 		return c.copyChunk(h, code, of, msg[inOff:inOff+inLen]), nil
 
 	case fsctlDfsGetReferrals:

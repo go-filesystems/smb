@@ -185,7 +185,7 @@ func TestClientFinishSession(t *testing.T) {
 	goodTok := derCtx(1, derSeq(derCtx(3, derOctet(ntlmMIC(exported, true, false, list)))))
 	wrongTok := derCtx(1, derSeq(derCtx(3, derOctet(ntlmMIC(exported, true, true, list)))))
 	conn := func(allowPlain bool) *ClientConn {
-		return &ClientConn{sigAlg: sigCMAC, cipherID: cipherAES128GCM, o: ClientOptions{AllowUnencrypted: allowPlain}}
+		return &ClientConn{dialect: dialect311, sigAlg: sigCMAC, cipherID: cipherAES128GCM, o: ClientOptions{AllowUnencrypted: allowPlain}}
 	}
 
 	for name, tc := range map[string]struct {

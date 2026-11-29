@@ -52,8 +52,8 @@ func pair(t *testing.T, src, dst *wfile) (*conn, *openFile, *openFile, [24]byte)
 	t.Helper()
 	c := newConn(New(), nil)
 	sh := &share{name: "disk"}
-	so := &openFile{path: "/src", share: sh, session: 7, f: src}
-	do := &openFile{path: "/dst", share: sh, session: 7, f: dst, w: dst}
+	so := &openFile{path: "/src", share: sh, session: 7, f: src, access: accAllSpecific}
+	do := &openFile{path: "/dst", share: sh, session: 7, f: dst, w: dst, access: accAllSpecific}
 	so.id[0], do.id[0] = 1, 2
 	c.files[so.id], c.files[do.id] = so, do
 	out := c.resumeKey(header{sessionID: 7}, so)
@@ -185,6 +185,7 @@ func TestCopyChunkThroughIoctl(t *testing.T) {
 		copy(body[8:], id[:])
 		binary.LittleEndian.PutUint32(body[24:], uint32(headerLen+56))
 		binary.LittleEndian.PutUint32(body[28:], uint32(len(in)))
+		binary.LittleEndian.PutUint32(body[44:], 32) // MaxOutputResponse
 		msg := request(cmdIoctl, 0, append(body, in...))
 		binary.LittleEndian.PutUint64(msg[offSessionID:], 7)
 		out, err := c.dispatch(msg)
