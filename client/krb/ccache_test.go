@@ -194,7 +194,8 @@ func TestLoadCCacheErrors(t *testing.T) {
 	if _, err := loadCCache(filepath.Join(d, "missing")); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("a missing file: %v", err)
 	}
-	if _, err := loadCCache(d); err == nil || !strings.Contains(err.Error(), "is a directory") {
+	// the text is the OS's: Windows says "Incorrect function" for a read of a directory
+	if _, err := loadCCache(d); err == nil || (runtime.GOOS != "windows" && !strings.Contains(err.Error(), "is a directory")) {
 		t.Errorf("a directory: %v", err)
 	}
 	big := writeFile(t, d, "big", make([]byte, maxCCache+1))
