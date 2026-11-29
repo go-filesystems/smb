@@ -253,6 +253,27 @@ Samba 4.22.11 with an MIT krb5 KDC 1.21.3 (signed and encrypted; a wrong
 server key is refused with `STATUS_LOGON_FAILURE`): `SMB_INTEROP=1 go test .`
 in `interop/` (needs docker). Heimdal is not tested.
 
+**Session setup time.** One setup (TCP connect, negotiate, Kerberos
+SESSION_SETUP, tree connect, close) over loopback to the in-repo server, with a
+warm ticket cache (both engines hold the same gokrb5 client and its service
+ticket, so no KDC is asked): `SMB_BENCH=<rounds> go test -run
+TestKerberosSetupTiming .`. Measured 2026-11-29 19:54-19:56 CET on a
+bare-metal Linux host (32 cores), Go 1.27.4 cross-compiled binary pinned with
+`taskset -c 13` and `GOMAXPROCS=1`, 1-min load 1.2-1.9. 10 rounds, the three
+sessions rotating so that each goes first, middle and last (A, B, A' / B, A', A
+...); A' is a second own-engine session, its gap to A is the noise floor.
+Median (min-max):
+
+| Case | go-smb2 | own engine | own engine (A/A) | own vs go-smb2 |
+|---|---|---|---|---|
+| signed | 403 us (387-414) | 353 us (320-361) | 350 us (336-360) | 1.14x faster |
+| encrypted | 411 us (406-418) | 350 us (344-352) | 351 us (345-357) | 1.17x faster |
+
+Allocations per setup (go-smb2 / own): signed 2,165 / 2,086 (133 / 146 kB),
+encrypted 2,155 / 2,048 (132 / 133 kB). The own engine is faster and makes
+fewer mallocs; signed setup allocates 10 % more bytes, which the time does not
+show.
+
 ### The in-house engine
 
 `ClientConn` (`cl_*.go`) is an engine of our own:
