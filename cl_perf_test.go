@@ -2,6 +2,7 @@ package smb
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -211,19 +212,34 @@ func TestClientWriteFileOfOnePieceSpawnsNothing(t *testing.T) {
 	})
 	one := make([]byte, 1<<16) // exactly maxWrite
 	less := one[:len(one)-1]
-	run := func(d []byte) float64 {
-		return testing.AllocsPerRun(30, func() {
-			if err := s.WriteFile(ctx0, "a", d); err != nil {
-				t.Fatal(err)
-			}
-		})
+	// The pipeline derives a cancellable context from the caller's, which asks
+	// a context of ours for its Value; the direct path never does.
+	base, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	asks := func(d []byte) int64 {
+		c := &countingCtx{Context: base}
+		if err := s.WriteFile(c, "a", d); err != nil {
+			t.Fatal(err)
+		}
+		return c.values.Load()
 	}
-	run(less)
-	a, b := run(less), run(one)
-	t.Logf("one piece: %.0f allocations, one byte less: %.0f", b, a)
-	// 60 here, nearly all of them the fake server's own; the pipeline's
-	// context, channel, wait group and closure add 8
-	if b > a+3 || a > 64 {
-		t.Errorf("a file of exactly one piece costs %.0f allocations, one byte less %.0f", b, a)
+	if n := asks(less); n != 0 {
+		t.Errorf("a file of less than one piece derived a context (%d)", n)
 	}
+	if n := asks(one); n != 0 {
+		t.Errorf("a file of exactly one piece derived a context (%d)", n)
+	}
+	if n := asks(make([]byte, 1<<16+1)); n == 0 {
+		t.Error("two pieces were not pipelined")
+	}
+}
+
+type countingCtx struct {
+	context.Context
+	values atomic.Int64
+}
+
+func (c *countingCtx) Value(k any) any {
+	c.values.Add(1)
+	return c.Context.Value(k)
 }
