@@ -1,7 +1,18 @@
 # Changelog
 
-## Unreleased
+## v0.21.0
 
+- **Behaviour change: the in-house engine is the default** of `client.Dial` and
+  of `smbc`. It is faster than go-smb2 v0.1.1 on all five measured cases
+  (README table, v0.20.2). go-smb2 stays selectable for one release with
+  `smbc --engine=go-smb2` or `client.Options{Engine: client.EngineGoSMB2}`,
+  prints a deprecation notice, and is removed in the next minor release.
+- `client.Engine`, `client.ParseEngine`, `Options.Engine`, `Options.Notify`,
+  `smbc --engine`. Encryption required and the `--allow-unencrypted` warning
+  are unchanged. The in-house engine takes NTLM only (a custom Authenticator
+  needs go-smb2); `ErrEncryptionRequired` is now this module's, go-smb2's is
+  returned by the go-smb2 engine.
+- `ClientShare.StatfsAt(ctx, path)`: a missing path is an error, as with go-smb2.
 - README: the in-house engine against go-smb2 v0.1.1, measured on 2026-11-29
   (six interleaved rounds, A/A control, pinned core): faster on large reads,
   `du` and small creates, slower on large writes and small reads.

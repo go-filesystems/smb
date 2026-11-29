@@ -217,15 +217,26 @@ smbc check --credentials-file ~/.smbcred //nas/data
 - Everything a server names is bounded: directory entries, walk size and depth,
   volume sizes (overflow refused), names with separators or `..` dropped.
 
-The protocol engine is [`go-filesystems/go-smb2`](https://github.com/go-filesystems/go-smb2),
-our fork of [`cloudsoda/go-smb2`](https://github.com/cloudsoda/go-smb2) (the
-client this server is already tested against) with `Negotiator.RequireEncryption`
-added, which is proposed upstream; the client package adds the
+**The protocol engine is our own since v0.21.0.** The library (`client.Dial`)
+and `smbc` run on the in-house engine by default; the client package adds the
 safe name and credential handling, the bounds and the probe on top of it.
+[`go-filesystems/go-smb2`](https://github.com/go-filesystems/go-smb2) (our fork
+of [`cloudsoda/go-smb2`](https://github.com/cloudsoda/go-smb2)) stays
+selectable for **one release** and **will be removed in the next minor release
+(v0.22.0)**:
 
-### An in-house engine (experimental, not wired into `client`)
+- command line: `smbc --engine=go-smb2 ...` (default `--engine=own`);
+- library: `client.Options{Engine: client.EngineGoSMB2}`.
 
-`ClientConn` (`cl_*.go`) is a first increment of an engine of our own:
+Selecting it prints a deprecation notice (a `smbc: warning:` line on stderr;
+`Options.Notify` receives it in the library, default stderr). Encryption stays
+required on both engines and `--allow-unencrypted` still warns. The in-house
+engine supports NTLMv2 only; a custom `client.Authenticator` needs `go-smb2`
+until Kerberos lands in the in-house engine.
+
+### The in-house engine
+
+`ClientConn` (`cl_*.go`) is an engine of our own:
 SMB 3.1.1 only, negotiate with preauth integrity, encryption and signing
 contexts, NTLMv2 with the SPNEGO mechListMIC, tree connect, create, query-info,
 query-directory, read, close. **Encryption is required** unless
@@ -295,7 +306,7 @@ allocations.
 Reads are pipelined: `io.Copy` reaches `WriteTo`, which keeps four READs of up
 to MaxReadSize in flight on the granted credits, and frames, plain messages and
 pending slots are pooled (the earlier sequential version made one synchronous
-round trip per 8 KiB `io.Discard` read, 360 k mallocs). `client` still uses go-smb2.
+round trip per 8 KiB `io.Discard` read, 360 k mallocs). `client` runs on it.
 The server's final SESSION_SETUP response must carry its mechListMIC (RFC 4178
 section 5): a stripped one is refused. Frames are bounded by
 the negotiated size, credits, interim responses, directory entries and idle
