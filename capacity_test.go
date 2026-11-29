@@ -4,6 +4,7 @@
 package smb_test
 
 import (
+	"context"
 	"sync/atomic"
 	"testing"
 
@@ -11,7 +12,7 @@ import (
 )
 
 // What a client is told a share's size and free space are, read through
-// go-smb2's Statfs (FileFsFullSizeInformation), for each way of saying it.
+// the in-house client's Statfs (FileFsFullSizeInformation), for each way of saying it.
 func TestShareCapacityAsAClientReadsIt(t *testing.T) {
 	addr, srv := serve(t)
 	var avail atomic.Uint64
@@ -34,20 +35,21 @@ func TestShareCapacityAsAClientReadsIt(t *testing.T) {
 	defer done()
 	statfs := func(share string) (total, free, avail uint64) {
 		t.Helper()
-		fs, err := s.Mount(share)
+		ctx := context.Background()
+		fs, err := s.Mount(ctx, share)
 		if err != nil {
 			t.Fatalf("%s: %v", share, err)
 		}
-		defer fs.Umount()
-		fi, err := fs.Statfs(".")
+		defer fs.Close(ctx)
+		fi, err := fs.Statfs(ctx)
 		if err != nil {
 			t.Fatalf("%s: statfs: %v", share, err)
 		}
-		if fi.BlockSize() != 4096 {
-			t.Fatalf("%s: block size %d, want 4096", share, fi.BlockSize())
+		if fi.Unit != 4096 {
+			t.Fatalf("%s: block size %d, want 4096", share, fi.Unit)
 		}
-		bs := fi.BlockSize()
-		return fi.TotalBlockCount() * bs, fi.FreeBlockCount() * bs, fi.AvailableBlockCount() * bs
+		bs := fi.Unit
+		return fi.Total * bs, fi.Free * bs, fi.Avail * bs
 	}
 	for _, tc := range []struct {
 		share        string

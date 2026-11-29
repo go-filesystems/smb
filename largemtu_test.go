@@ -43,7 +43,7 @@ func (f widestReadFile) ReadAt(p []byte, off int64) (int, error) {
 
 // A client reads in requests of up to MaxReadSize -- a megabyte -- only when
 // the server claims multi-credit operations (SMB2_GLOBAL_CAP_LARGE_MTU).
-// Without the claim go-smb2 holds every READ to 64 KiB, as the Linux kernel
+// Without the claim the client holds every READ to 64 KiB, as the Linux kernel
 // client does, and the server sees nothing wider.
 func TestReadsAreWiderThan64KiB(t *testing.T) {
 	addr, srv := serve(t)
@@ -57,7 +57,7 @@ func TestReadsAreWiderThan64KiB(t *testing.T) {
 	}
 	s, done := dial(t, addr, "alice", "hunter2")
 	defer done()
-	share, err := s.Mount("data")
+	share, err := mountShare(s, "data")
 	if err != nil {
 		t.Fatal(err)
 	}

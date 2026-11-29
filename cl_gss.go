@@ -19,8 +19,8 @@ import (
 // embedder's.
 
 // GSSInitiator is the client side of a GSS-API security context. It has the
-// method set of go-smb2's Initiator on purpose: whatever implements that
-// implements this.
+// method set of the Initiator interface of the Go SMB clients on purpose
+// (go-smb2's, until v0.22.0): whatever implements that implements this.
 //
 // The engine calls InitSecContext once, then AcceptSecContext with each token
 // the server sends back, then SessionKey when the server says the session is

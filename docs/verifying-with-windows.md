@@ -72,7 +72,7 @@ refused: Access is denied.
 Windows says "The handle is invalid" for a defect three messages earlier. A
 proxy that prints each command and status — and, for SESSION_SETUP, the
 security blob — is what turned that into a diagnosis. And put a **second
-client** through the same path first: a Go client (`cloudsoda/go-smb2`) built
+client** through the same path first: another Go client (this repository's `smbc`, or any SMB client in Go) built
 for `windows/arm64` and run in the same guest proves the network path before
 Windows is asked to judge anything. Here it passed while the redirector failed,
 which is what said "this is about Windows, not about slirp".

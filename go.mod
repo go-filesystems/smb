@@ -28,7 +28,6 @@ module github.com/go-filesystems/smb
 go 1.27.4
 
 require (
-	github.com/go-filesystems/go-smb2 v0.1.1
 	github.com/go-filesystems/hostcopy v0.1.0
 	github.com/go-filesystems/inflight v0.6.0
 	github.com/go-filesystems/interface v0.6.0
@@ -39,8 +38,6 @@ require (
 )
 
 require (
-	github.com/cloudsoda/sddl v0.0.0-20261105185302-1c8f96799263 // indirect
-	github.com/geoffgarside/ber v1.1.0 // indirect
 	github.com/hashicorp/go-uuid v1.0.3 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/jcmturner/aescts/v2 v2.0.0 // indirect

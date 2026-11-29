@@ -2,6 +2,7 @@ package smb_test
 
 import (
 	"context"
+	"io"
 	"strings"
 	"testing"
 
@@ -10,7 +11,7 @@ import (
 )
 
 func TestParseEngine(t *testing.T) {
-	for in, want := range map[string]client.Engine{"": client.EngineOwn, "own": client.EngineOwn, "go-smb2": client.EngineGoSMB2} {
+	for in, want := range map[string]client.Engine{"": client.EngineOwn, "own": client.EngineOwn} {
 		got, err := client.ParseEngine(in)
 		if err != nil || got != want {
 			t.Errorf("ParseEngine(%q) = %q, %v; want %q", in, got, err, want)
@@ -68,14 +69,6 @@ func TestDefaultEngineIsOwnAndSilent(t *testing.T) {
 	}
 }
 
-// The opt-out still works and says it is deprecated, once per Dial.
-func TestGoSMB2EngineOptOutNotifies(t *testing.T) {
-	notes := engineRun(t, client.EngineGoSMB2)
-	if len(notes) != 1 || notes[0] != client.DeprecationNotice || !strings.Contains(notes[0], "deprecated") {
-		t.Errorf("notices = %q, want the deprecation notice once", notes)
-	}
-}
-
 func TestUnknownEngineIsRefused(t *testing.T) {
 	tg, _ := client.ParseUNC("//127.0.0.1:1/disk")
 	_, err := client.Dial(context.Background(), tg, client.Options{Auth: client.NTLM{Credentials: client.Credentials{User: "a"}}, Engine: "nope"})
@@ -84,8 +77,9 @@ func TestUnknownEngineIsRefused(t *testing.T) {
 	}
 }
 
-// smbc: --engine selects, the default is silent, go-smb2 warns, a typo is a
-// usage error, and --allow-unencrypted still warns.
+// smbc: --engine selects, the default is silent, the removed go-smb2 engine
+// is refused with the reason, a typo is a usage error, and
+// --allow-unencrypted still warns.
 func TestSmbcEngineFlag(t *testing.T) {
 	addr, srv := serve(t)
 	if err := srv.Share("disk", clientTree(t)); err != nil {
@@ -98,9 +92,13 @@ func TestSmbcEngineFlag(t *testing.T) {
 	if code != 0 || strings.Contains(errb, "deprecated") {
 		t.Fatalf("default engine: exit %d, stderr %q", code, errb)
 	}
-	_, errb, code = smbcRun(t, "ls", "--engine=go-smb2", "--credentials-file", cf, unc)
-	if code != 0 || !strings.Contains(errb, "go-smb2 engine is deprecated") {
-		t.Fatalf("--engine=go-smb2: exit %d, stderr %q", code, errb)
+	// The error comes back from Execute (the binary's main prints it).
+	rc := smbc.RootCmd()
+	rc.SetOut(io.Discard)
+	rc.SetErr(io.Discard)
+	rc.SetArgs([]string{"ls", "--engine=go-smb2", "--credentials-file", cf, unc})
+	if err := rc.Execute(); err == nil || !strings.Contains(err.Error(), "removed in v0.22.0") {
+		t.Fatalf("--engine=go-smb2: error %v, want a refusal naming the removal", err)
 	}
 	_, _, code = smbcRun(t, "ls", "--engine=nope", "--credentials-file", cf, unc)
 	if code != smbc.ExitUsage {

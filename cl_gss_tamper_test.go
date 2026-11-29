@@ -9,8 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/go-filesystems/go-smb2"
-
 	fssmb "github.com/go-filesystems/smb"
 )
 
@@ -92,31 +90,31 @@ func withSec(msg, sec []byte) []byte {
 func negState(n byte) []byte { return []byte{0xA0, 0x03, 0x0A, 0x01, n} }
 
 // ntlm is an initiator that completes against the rig's NTLM.
-func ntlm() *smb2.NTLMInitiator {
-	return &smb2.NTLMInitiator{User: "alice", Password: "hunter2", TargetSPN: "cifs/" + krbHost}
+func ntlm() *fssmb.NTLMGSS {
+	return fssmb.NewNTLMGSS("alice", "hunter2", "", "cifs/"+krbHost)
 }
 
-type badOID struct{ *smb2.NTLMInitiator }
+type badOID struct{ *fssmb.NTLMGSS }
 
 func (badOID) OID() asn1.ObjectIdentifier { return asn1.ObjectIdentifier{} }
 
-type badAccept struct{ *smb2.NTLMInitiator }
+type badAccept struct{ *fssmb.NTLMGSS }
 
 func (badAccept) AcceptSecContext([]byte) ([]byte, error) { return nil, errors.New("accept boom") }
 
-type incomplete struct{ *smb2.NTLMInitiator }
+type incomplete struct{ *fssmb.NTLMGSS }
 
 func (incomplete) Complete() bool { return false }
 
-type noSum struct{ *smb2.NTLMInitiator }
+type noSum struct{ *fssmb.NTLMGSS }
 
 func (noSum) Sum([]byte) []byte { return nil }
 
-type badVerify struct{ *smb2.NTLMInitiator }
+type badVerify struct{ *fssmb.NTLMGSS }
 
 func (badVerify) VerifyMIC(msg, mic []byte) error { return errors.New("mic boom") }
 
-type noKey struct{ *smb2.NTLMInitiator }
+type noKey struct{ *fssmb.NTLMGSS }
 
 func (noKey) SessionKey() []byte { return nil }
 

@@ -6,37 +6,31 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"os"
 	"time"
 
-	smb2 "github.com/go-filesystems/go-smb2"
 	smb "github.com/go-filesystems/smb"
 )
 
-// Engine names the protocol engine a Session runs on.
+// Engine names the protocol engine a Session runs on. There is one: the
+// in-house engine. The go-smb2 engine was removed in v0.22.0.
 type Engine string
 
 const (
 	// EngineOwn is this module's in-house SMB 3.1.1 engine (cl_*.go). It is
-	// the default.
+	// the only engine and the default.
 	EngineOwn Engine = "own"
-	// EngineGoSMB2 is the go-smb2 fork. Deprecated: kept selectable for one
-	// release (v0.21.x) and removed in the next minor release.
-	EngineGoSMB2 Engine = "go-smb2"
 )
 
-// DeprecationNotice is printed when EngineGoSMB2 is selected.
-const DeprecationNotice = "smb: the go-smb2 engine is deprecated and will be removed in the next minor release (v0.22.0); the in-house engine is the default"
-
-// ParseEngine reads an engine name; the empty string is the default.
+// ParseEngine reads an engine name; the empty string is the default. The
+// name "go-smb2" gets a clear error: that engine was removed in v0.22.0.
 func ParseEngine(s string) (Engine, error) {
-	switch Engine(s) {
-	case "", EngineOwn:
+	switch s {
+	case "", string(EngineOwn):
 		return EngineOwn, nil
-	case EngineGoSMB2:
-		return EngineGoSMB2, nil
+	case "go-smb2":
+		return "", errors.New("the go-smb2 engine was removed in v0.22.0; the in-house engine is the only one (drop --engine, or use --engine=own)")
 	}
-	return "", fmt.Errorf("unknown engine %q (want %q or %q)", s, EngineOwn, EngineGoSMB2)
+	return "", fmt.Errorf("unknown engine %q (want %q)", s, EngineOwn)
 }
 
 // session and mount are what Session and Share need of an engine.
@@ -62,14 +56,6 @@ type credentialed interface{ credentials() Credentials }
 
 func (n NTLM) credentials() Credentials { return n.Credentials }
 
-func (o Options) notice(msg string) {
-	if o.Notify != nil {
-		o.Notify(msg)
-		return
-	}
-	fmt.Fprintln(os.Stderr, msg)
-}
-
 // ---- in-house engine ----
 
 type ownSession struct{ c *smb.ClientConn }
@@ -77,7 +63,7 @@ type ownSession struct{ c *smb.ClientConn }
 func dialOwn(ctx context.Context, t Target, o Options, conn net.Conn, c Credentials, init Initiator) (session, error) {
 	so := smb.ClientOptions{User: c.User, Password: c.Password, Domain: c.Domain, Host: t.Host, AllowUnencrypted: o.AllowUnencrypted}
 	if init != nil {
-		so.GSS = init // smb2.Initiator has the method set of smb.GSSInitiator
+		so.GSS = init
 	}
 	cc, err := smb.ClientDial(ctx, conn, so)
 	if err != nil {
@@ -161,80 +147,3 @@ func (m *ownMount) close() error {
 	defer cancel()
 	return m.sh.Close(ctx)
 }
-
-// ---- go-smb2 engine (deprecated) ----
-
-type gs2Session struct{ s *smb2.Session }
-
-func dialGS2(ctx context.Context, t Target, o Options, conn net.Conn, init Initiator) (session, error) {
-	d := &smb2.Dialer{
-		Negotiator: smb2.Negotiator{RequireMessageSigning: true, RequireEncryption: !o.AllowUnencrypted},
-		Initiator:  init,
-	}
-	s, err := d.DialConn(ctx, conn, t.Addr())
-	if err != nil {
-		conn.Close()
-		var re *smb2.ResponseError
-		if errors.As(err, &re) {
-			return nil, &StepError{StepAuth, err}
-		}
-		return nil, &StepError{StepConnect, err}
-	}
-	return &gs2Session{s}, nil
-}
-
-func (s *gs2Session) encrypted() bool { return s.s.Encrypted() }
-func (s *gs2Session) close() error    { return s.s.Logoff() }
-
-func (s *gs2Session) mount(share string) (mount, error) {
-	sh, err := s.s.Mount(share)
-	if err != nil {
-		return nil, err
-	}
-	return &gs2Mount{sh}, nil
-}
-
-type gs2Mount struct{ sh *smb2.Share }
-
-func (m *gs2Mount) readDir(ctx context.Context, path string, max int) ([]Entry, error) {
-	f, err := m.sh.WithContext(ctx).Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	return readEntries(f, path, max)
-}
-
-func (m *gs2Mount) statfs(ctx context.Context, path string) (FSInfo, error) {
-	fi, err := m.sh.WithContext(ctx).Statfs(path)
-	if err != nil {
-		return FSInfo{}, err
-	}
-	return fsInfoOf(fi.BlockSize(), fi.TotalBlockCount(), fi.FreeBlockCount(), fi.AvailableBlockCount())
-}
-
-func (m *gs2Mount) stat(ctx context.Context, path string) (int64, bool, error) {
-	st, err := m.sh.WithContext(ctx).Stat(path)
-	if err != nil {
-		return 0, false, err
-	}
-	return st.Size(), st.IsDir(), nil
-}
-
-func (m *gs2Mount) writeFile(ctx context.Context, path string, data []byte) error {
-	return m.sh.WithContext(ctx).WriteFile(path, data, 0o600)
-}
-
-func (m *gs2Mount) open(ctx context.Context, path string) (io.ReadCloser, error) {
-	f, err := m.sh.WithContext(ctx).Open(path)
-	if err != nil {
-		return nil, err // not f: a nil *smb2.File in the interface is not nil
-	}
-	return f, nil
-}
-
-func (m *gs2Mount) remove(ctx context.Context, path string) error {
-	return m.sh.WithContext(ctx).Remove(path)
-}
-
-func (m *gs2Mount) close() error { return m.sh.Umount() }

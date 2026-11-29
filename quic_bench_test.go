@@ -10,8 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-filesystems/go-smb2"
-
 	fssmb "github.com/go-filesystems/smb"
 )
 
@@ -22,11 +20,11 @@ import (
 //
 // Over TCP a read of 1 MiB is one multi-credit request; over QUIC
 // [MS-SMB2] 3.3.5.4 forbids multi-credit, so it is sixteen 64 KiB requests.
-func benchMount(b testing.TB, quicT bool) (*smb2.Share, func()) {
+func benchMount(b testing.TB, quicT bool) (*ownShare, func()) {
 	b.Helper()
 	fs := newMemFS(true)
 	fs.WriteFile("/big.bin", bytes.Repeat([]byte("0123456789abcdef"), 1<<20/16), 0o644)
-	var sh *smb2.Share
+	var sh *ownShare
 	var done func()
 	if quicT {
 		f := startQUIC(b, nil)
@@ -55,16 +53,16 @@ func benchMount(b testing.TB, quicT bool) (*smb2.Share, func()) {
 		b.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	d := &smb2.Dialer{Initiator: &smb2.NTLMInitiator{User: "alice", Password: "hunter2"}}
-	s, err := d.DialConn(ctx, nc, ln.Addr().String())
+	s, err := fssmb.ClientDial(ctx, nc, fssmb.ClientOptions{User: "alice", Password: "hunter2", Host: "127.0.0.1", AllowUnencrypted: true})
 	if err != nil {
 		b.Fatal(err)
 	}
-	sh, err = s.Mount("data")
+	cs, err := s.Mount(ctx, "data")
 	if err != nil {
 		b.Fatal(err)
 	}
-	return sh, func() { sh.Umount(); s.Logoff(); cancel(); srv.Close() }
+	sh = &ownShare{cs, ctx}
+	return sh, func() { cs.Close(ctx); s.Logoff(ctx); cancel(); srv.Close() }
 }
 
 func BenchmarkTransportRead1MiB(b *testing.B) {
@@ -148,7 +146,7 @@ func TestQUICAllocBudget(t *testing.T) {
 		name   string
 		quic   bool
 		budget float64
-	}{{"tcp", false, 200}, {"quic", true, 13000}} {
+	}{{"tcp", false, 300}, {"quic", true, 13000}} { // tcp: 233 measured with the in-house client on 2026-11-29 (it was 75 with the foreign client this budget was set against)
 		sh, done := benchMount(t, c.quic)
 		got := testing.AllocsPerRun(5, func() {
 			f, err := sh.Open("big.bin")

@@ -30,7 +30,7 @@ func TestParallelReadsOfOneFileThroughOneConnection(t *testing.T) {
 			}
 			s, done := dial(t, addr, "alice", "hunter2")
 			defer done()
-			fs, err := s.Mount("disk")
+			fs, err := mountShare(s, "disk")
 			if err != nil {
 				t.Fatal(err)
 			}

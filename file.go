@@ -211,6 +211,11 @@ func (c *conn) create(h header, body []byte, msg []byte) ([]byte, error) {
 		return errorResponse(h, statusNotADirectory), nil
 	}
 
+	// FILE_DELETE_ON_CLOSE is a delete: on a connection that may not write it
+	// is refused here, not accepted and then silently not carried out.
+	if tc.ro && options&optDeleteOnClose != 0 {
+		return errorResponse(h, statusAccessDenied), nil
+	}
 	of := &openFile{path: p, share: sh, ro: tc.ro, dir: dir, deleteOnClose: options&optDeleteOnClose != 0, session: h.sessionID, tree: h.treeID}
 	if !dir {
 		if o, canOpen := sh.fsys.(filesystem.Opener); canOpen {

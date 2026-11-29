@@ -7,8 +7,8 @@ import "encoding/binary"
 
 // capLargeMTU is SMB2_GLOBAL_CAP_LARGE_MTU (MS-SMB2 2.2.4): "the server
 // supports multi-credit operations". Without it a client holds every READ
-// and WRITE to 64 KiB whatever MaxReadSize says -- go-smb2 and the Linux
-// kernel client both do -- and a megabyte costs sixteen round trips.
+// and WRITE to 64 KiB whatever MaxReadSize says -- the Linux kernel
+// client and the Go clients do -- and a megabyte costs sixteen round trips.
 const capLargeMTU uint32 = 0x00000004
 
 // capabilitiesFor is what the server claims for a dialect, in the NEGOTIATE

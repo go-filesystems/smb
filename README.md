@@ -57,7 +57,7 @@ ServerName ShareName Dialect Signed Encrypted
 **Large reads and writes.** The server claims multi-credit operations
 (`SMB2_GLOBAL_CAP_LARGE_MTU`, since v0.6.0) for 2.1 and 3.x, so a client
 reads and writes up to `MaxReadSize`/`MaxWriteSize` (1 MiB) per request.
-Without the claim, go-smb2 and the Linux kernel client both hold every
+Without the claim, the foreign client this was first measured with (go-smb2) and the Linux kernel client both hold every
 request to 64 KiB. A request whose `CreditCharge` does not pay for what it
 sends or asks for is refused with `STATUS_INVALID_PARAMETER`
 (MS-SMB2 3.3.5.2.5). What counts is the payload of 3.1.5.2, the data within
@@ -138,10 +138,12 @@ negotiated 3.0.2, `Encrypted False`) and has not been repeated.
 first request of the session really arrived encrypted.
 macOS 26's `mount_smbfs` negotiates exactly that (`go test -tags macmount -run
 TestMacMount -v`); the Linux kernel client in CI mounts with no `vers=` and the
-lane asserts the session says `dialect=3.1.1`; go-smb2, a foreign client that
+lane asserts the session says `dialect=3.1.1`; the in-house client, which
 checks the signature of the last SESSION_SETUP response, negotiates 3.1.1 and
-AES-CMAC (it does not offer AES-GMAC) in the unit tests, and reads and writes
-560 kB through a share that requires encryption on 3.0, 3.0.2 and 3.1.1. A
+AES-GMAC in the unit tests, and reads and writes 560 kB through a share that
+requires encryption (AES-128 and AES-256; the 3.0 and 3.0.2 dialects were
+exercised end to end by go-smb2 until v0.22.0 and are now covered server-side
+only). A
 second Linux lane mounts a `RequireEncryption` share with no `seal` option and
 asserts that requests arrived encrypted.
 
@@ -220,19 +222,21 @@ smbc check --credentials-file ~/.smbcred //nas/data
 **The protocol engine is our own since v0.21.0.** The library (`client.Dial`)
 and `smbc` run on the in-house engine by default; the client package adds the
 safe name and credential handling, the bounds and the probe on top of it.
-[`go-filesystems/go-smb2`](https://github.com/go-filesystems/go-smb2) (our fork
-of [`cloudsoda/go-smb2`](https://github.com/cloudsoda/go-smb2)) stays
-selectable for **one release** and **will be removed in the next minor release
-(v0.22.0)**:
+The go-smb2 engine **was removed in v0.22.0** and the module no longer depends
+on it. To migrate:
 
-- command line: `smbc --engine=go-smb2 ...` (default `--engine=own`);
-- library: `client.Options{Engine: client.EngineGoSMB2}`.
+- library: delete `Options.Engine = client.EngineGoSMB2` (the in-house engine is
+  the default and the only one; `Options.Notify` is deprecated and unused);
+- command line: drop `--engine=go-smb2` (it now exits non-zero with an error;
+  `--engine=own` is the default);
+- `client.Initiator` is now an alias of `smb.GSSInitiator`;
+- `NTLM.Initiator` returns an error: NTLM is driven by the engine from its
+  `Credentials`, it has no GSS initiator.
 
-Selecting it prints a deprecation notice (a `smbc: warning:` line on stderr;
-`Options.Notify` receives it in the library, default stderr). Encryption stays
-required on both engines and `--allow-unencrypted` still warns. The in-house
+Encryption stays required and `--allow-unencrypted` still warns. The in-house
 engine supports NTLMv2 and, since v0.21.1, Kerberos (below); any other custom
-`client.Authenticator` works on it too, through its `Initiator`.
+`client.Authenticator` works on it too, through its `Initiator`. The tables
+below compare the engine with go-smb2 v0.1.1 and are **historical**.
 
 ### Kerberos on the in-house engine (v0.21.1)
 
@@ -257,7 +261,7 @@ in `interop/` (needs docker). Heimdal is not tested.
 SESSION_SETUP, tree connect, close) over loopback to the in-repo server, with a
 warm ticket cache (both engines hold the same gokrb5 client and its service
 ticket, so no KDC is asked): `SMB_BENCH=<rounds> go test -run
-TestKerberosSetupTiming .`. Measured 2026-11-29 19:54-19:56 CET on a
+TestKerberosSetupTiming .`. (Historical: the benchmark went with go-smb2 in v0.22.0.) Measured 2026-11-29 19:54-19:56 CET on a
 bare-metal Linux host (32 cores), Go 1.27.4 cross-compiled binary pinned with
 `taskset -c 13` and `GOMAXPROCS=1`, 1-min load 1.2-1.9. 10 rounds, the three
 sessions rotating so that each goes first, middle and last (A, B, A' / B, A', A
