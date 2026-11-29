@@ -1,6 +1,7 @@
 package smb_test
 
 import (
+	"strings"
 	"testing"
 
 	fssmb "github.com/go-filesystems/smb"
@@ -45,6 +46,30 @@ func TestParseNegTokenResp(t *testing.T) {
 	} {
 		if err := fssmb.ParseNegTokenResp(b); err == nil {
 			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+// A refusal is asserted by its text: a field whose own length is wrong is not
+// reported as a malformed field of its kind.
+func TestParseNegTokenRespRefusalText(t *testing.T) {
+	for name, tc := range map[string]struct {
+		b    []byte
+		want string
+	}{
+		"a field that runs past the end": {gssResp([]byte{0xA2, 0x09, 0x04}), "runs past the end"},
+		"a field of no known kind":       {gssResp([]byte{0xA5, 0x00}), "field 0xa5"},
+		"a field twice":                  {gssResp([]byte{0xA0, 0x03, 0x0A, 0x01, 0}, []byte{0xA0, 0x03, 0x0A, 0x01, 0}), "twice"},
+		"a state out of range":           {gssResp([]byte{0xA0, 0x03, 0x0A, 0x01, 9}), "bad negState"},
+		"a mech that is no OID":          {gssResp([]byte{0xA1, 0x02, 0x04, 0x00}), "bad supportedMech"},
+		"a token that is no octets":      {gssResp([]byte{0xA2, 0x02, 0x05, 0x00}), "bad responseToken"},
+		"a MIC that is no octets":        {gssResp([]byte{0xA3, 0x02, 0x06, 0x00}), "bad mechListMIC"},
+		"not a NegTokenResp":             {[]byte{0x60, 0x00}, "not a NegTokenResp"},
+		"not a SEQUENCE":                 {[]byte{0xA1, 0x02, 0x04, 0x00}, "not a SEQUENCE"},
+	} {
+		err := fssmb.ParseNegTokenResp(tc.b)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v, want %q", name, err, tc.want)
 		}
 	}
 }

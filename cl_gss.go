@@ -198,7 +198,7 @@ func (c *ClientConn) sessionSetupGSS(ctx context.Context) error {
 			c.sid = r.h.sessionID
 		}
 		c.mu.Unlock()
-		_, secBuf, err := parseSessionSetupResp(r.msg)
+		flags, secBuf, err := parseSessionSetupResp(r.msg)
 		if err != nil {
 			return err
 		}
@@ -236,7 +236,7 @@ func (c *ClientConn) sessionSetupGSS(ctx context.Context) error {
 			if !established {
 				return errors.New("smb: the server accepted a context the initiator has not completed")
 			}
-			return c.finishGSS(r, g, nr, types, pre)
+			return c.finishGSS(r, flags, g, nr, types, pre)
 		}
 		// More processing: answer with the next token and, once the context is
 		// established, the mechListMIC (RFC 4178 section 5; [MS-SPNG] 3.1.5.1).
@@ -258,7 +258,8 @@ func (c *ClientConn) sessionSetupGSS(ctx context.Context) error {
 }
 
 // finishGSS checks the final SESSION_SETUP response and installs the keys.
-func (c *ClientConn) finishGSS(r clResult, g GSSInitiator, nr negResp, types []byte, pre []byte) error {
+// flags are the SessionFlags the response already parsed.
+func (c *ClientConn) finishGSS(r clResult, flags uint16, g GSSInitiator, nr negResp, types []byte, pre []byte) error {
 	full := bytes.Clone(g.SessionKey())
 	defer clear(full)
 	if len(full) == 0 {
@@ -267,10 +268,6 @@ func (c *ClientConn) finishGSS(r clResult, g GSSInitiator, nr negResp, types []b
 	key := make([]byte, 16) // [MS-SMB2] 3.2.5.3.1: the first 16 bytes, zero-padded
 	copy(key, full)
 	defer clear(key)
-	flags, _, err := parseSessionSetupResp(r.msg)
-	if err != nil {
-		return err
-	}
 	if flags&0x3 != 0 {
 		return errors.New("smb: the server gave a guest or anonymous session, not an authenticated one")
 	}
