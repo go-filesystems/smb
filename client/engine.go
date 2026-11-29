@@ -221,7 +221,11 @@ func (m *gs2Mount) writeFile(ctx context.Context, path string, data []byte) erro
 }
 
 func (m *gs2Mount) open(ctx context.Context, path string) (io.ReadCloser, error) {
-	return m.sh.WithContext(ctx).Open(path)
+	f, err := m.sh.WithContext(ctx).Open(path)
+	if err != nil {
+		return nil, err // not f: a nil *smb2.File in the interface is not nil
+	}
+	return f, nil
 }
 
 func (m *gs2Mount) remove(ctx context.Context, path string) error {
