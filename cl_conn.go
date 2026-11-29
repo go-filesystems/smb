@@ -33,6 +33,9 @@ var ErrEncryptionRequired = errors.New("smb: encryption is required and the serv
 // ClientOptions configure ClientDial.
 type ClientOptions struct {
 	User, Password, Domain string
+	// GSS, when set, authenticates through this GSS-API initiator (Kerberos,
+	// for one) over SPNEGO instead of NTLMv2 with User and Password.
+	GSS GSSInitiator
 	// Host is the server's name, for the SPN cifs/<Host> an NTLM exchange binds to.
 	Host string
 	// AllowUnencrypted turns OFF the requirement that every message after the
@@ -101,7 +104,7 @@ type clResult struct {
 // (and, unless allowed otherwise, encrypts) everything after the
 // authentication. It owns nc from here on.
 func ClientDial(ctx context.Context, nc net.Conn, o ClientOptions) (*ClientConn, error) {
-	if o.User == "" {
+	if o.User == "" && o.GSS == nil {
 		return nil, errors.New("smb: no user name")
 	}
 	c := &ClientConn{nc: nc, o: o, credits: 1, pending: map[uint64]*clPending{}, done: make(chan struct{})}
@@ -506,6 +509,9 @@ func (c *ClientConn) negotiate(ctx context.Context) error {
 // ─── session setup ───────────────────────────────────────────────────────────
 
 func (c *ClientConn) sessionSetup(ctx context.Context) error {
+	if c.o.GSS != nil {
+		return c.sessionSetupGSS(ctx)
+	}
 	nt := newCLNTLM(c.o.User, c.o.Password, c.o.Domain, "cifs/"+c.o.Host)
 	pre := slices.Clone(c.preauth)
 	sec := signingEnabled | signingRequired
@@ -581,18 +587,24 @@ func (c *ClientConn) finishSession(r clResult, nt *clNTLM, pre []byte) error {
 	if !nt.serverMICOK(mic, clMechTypes()) {
 		return errors.New("smb: the server's mechListMIC is wrong")
 	}
+	c.installKeys(key, nt.exported, pre, flags)
+	return nil
+}
+
+// installKeys puts the connection into its protected state: the signing key,
+// and the cipher keys (derived from kdfKey) when the connection encrypts.
+func (c *ClientConn) installKeys(signKey, kdfKey, pre []byte, flags uint16) {
 	var enc, dec cipher.AEAD
 	if c.cipherID != cipherNone {
 		bits := cipherKeyBits(c.cipherID)
-		enc = mustAEAD(c.cipherID, kdf(nt.exported, "SMBC2SCipherKey\x00", string(pre), bits))
-		dec = mustAEAD(c.cipherID, kdf(nt.exported, "SMBS2CCipherKey\x00", string(pre), bits))
+		enc = mustAEAD(c.cipherID, kdf(kdfKey, "SMBC2SCipherKey\x00", string(pre), bits))
+		dec = mustAEAD(c.cipherID, kdf(kdfKey, "SMBS2CCipherKey\x00", string(pre), bits))
 	}
 	c.mu.Lock()
-	c.signKey, c.enc, c.dec = key, enc, dec
+	c.signKey, c.enc, c.dec = signKey, enc, dec
 	c.encrypted = enc != nil && (!c.o.AllowUnencrypted || flags&sessionFlagEncryptData != 0)
 	c.ready = true
 	c.mu.Unlock()
-	return nil
 }
 
 // mustAEAD builds the cipher of a negotiated id from a key the KDF sized for it.
