@@ -171,6 +171,36 @@ func TestPayloadBoundsDoNotWrap(t *testing.T) {
 	if st := statusOf(t, out); st != statusInvalidParameter {
 		t.Fatalf("status %#x, want INVALID_PARAMETER", st)
 	}
+
+	// The same bound on a pipe transceive.
+	p := &openFile{path: "srvsvc", session: 7, pipe: &pipe{}}
+	p.id[0] = 3
+	c.files[p.id] = p
+	tb := make([]byte, 56)
+	binary.LittleEndian.PutUint32(tb[4:], fsctlPipeTransceive)
+	copy(tb[8:], p.id[:])
+	binary.LittleEndian.PutUint32(tb[24:], uint32(headerLen+56))
+	binary.LittleEndian.PutUint32(tb[28:], 1<<31)
+	msg = request(cmdIoctl, 0, tb)
+	binary.LittleEndian.PutUint64(msg[offSessionID:], 7)
+	out, err = c.dispatch(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st := statusOf(t, out); st != statusInvalidParameter {
+		t.Fatalf("transceive: status %#x, want INVALID_PARAMETER", st)
+	}
+
+	// And on WRITE, whose payload cannot be longer than the message.
+	wb := make([]byte, 48)
+	binary.LittleEndian.PutUint16(wb[2:], uint16(headerLen+48))
+	binary.LittleEndian.PutUint32(wb[4:], 1<<31)
+	copy(wb[16:], do.id[:])
+	msg = request(cmdWrite, 0, wb)
+	binary.LittleEndian.PutUint64(msg[offSessionID:], 7)
+	if _, err = c.dispatch(msg); err == nil {
+		t.Fatal("a WRITE longer than its message was accepted")
+	}
 }
 
 func TestCopyChunkRefusals(t *testing.T) {
