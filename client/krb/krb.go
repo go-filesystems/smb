@@ -170,6 +170,11 @@ func (a *Authenticator) serviceTicket(ctx context.Context, spn string) (*krb5.Cl
 			return cl, c, nil
 		}
 	}
+	// A keytab can log in again, so its TGT is renewed a minute before it
+	// ends (gokrb5 did the same); a TGT the caller or a cache gave is theirs.
+	if a.kt != nil && a.TGT != nil && !time.Now().Add(time.Minute).Before(a.TGT.EndTime) {
+		a.TGT = nil
+	}
 	if a.TGT == nil {
 		switch {
 		case a.Tickets != nil:

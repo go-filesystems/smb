@@ -251,7 +251,8 @@ krb5conf)` or `krb.New(cl, tgt)` with a `*krb5.Client` and its TGT; the SPN is
 
 Limits of that client: there is no DNS SRV lookup, so each realm of the
 `krb5.conf` needs a `kdc =` line; `udp_preference_limit` is honoured (a value
-of 1 or less means TCP only); `ParseCCache` is gone, the ccache is read by
+of 1 or less makes this client use TCP only; MIT krb5 tries TCP first and may
+fall back to UDP); `ParseCCache` is gone, the ccache is read by
 `FromCCache`.
 
 ```go

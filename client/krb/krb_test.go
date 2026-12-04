@@ -303,6 +303,15 @@ func TestServiceTicketRefusals(t *testing.T) {
 	}
 	a.Client = cl
 	refused(t, "keytab login", a, "keytab login")
+	// A keytab renews a TGT that ends within the minute, and only that one:
+	// the expired one is dropped (the login is tried), the live one is used.
+	a.TGT = &krb5.Credential{Server: tgt.Server, EndTime: time.Now().Add(30 * time.Second)}
+	refused(t, "expiring keytab TGT", a, "keytab login")
+	a.TGT = &krb5.Credential{Server: tgt.Server, EndTime: time.Now().Add(time.Hour)}
+	refused(t, "live keytab TGT", a, "service ticket for cifs/x")
+	// A TGT given by the caller is never replaced, expired or not.
+	exp := &krb5.Credential{Server: tgt.Server, EndTime: time.Now().Add(-time.Hour)}
+	refused(t, "caller TGT", &Authenticator{Client: cl, TGT: exp}, "service ticket for cifs/x")
 	// Neither a TGT, a cache nor a keytab.
 	refused(t, "nothing", &Authenticator{Client: cl}, "no ticket-granting ticket")
 	// Nothing to build a client from: no conf, or a conf without a realm.
