@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"net"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -375,4 +376,58 @@ func TestValidateNegotiateInfo(t *testing.T) {
 	if _, _, _, _, err := sh.TestValidateNegotiate(ctx, false); err == nil {
 		t.Error("3.1.1: VALIDATE_NEGOTIATE_INFO was answered")
 	}
+}
+
+// TestLegacyNegotiateRefusesWhatTheResponseGotWrong holds the refusals of the
+// 2.1/3.0/3.0.2 NEGOTIATE, one edit of the server's answer each, and the
+// answers that must still be accepted.
+func TestLegacyNegotiateRefusesWhatTheResponseGotWrong(t *testing.T) {
+	dial := func(d uint16, plain bool, edit func(m []byte) []byte) error {
+		addr, _ := serve(t)
+		nc, err := net.Dial("tcp", rewriteProxy(t, addr, only(0, edit)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		o := fssmb.OfferDialect(fssmb.ClientOptions{User: "alice", Password: "hunter2", Host: "127.0.0.1", AllowUnencrypted: plain}, d)
+		cc, err := fssmb.ClientDial(ctx, nc, o)
+		if err == nil {
+			cc.Close()
+		} else {
+			nc.Close()
+		}
+		return err
+	}
+	same := func(m []byte) []byte { return m }
+	for _, d := range []uint16{0x0210, 0x0300, 0x0302} {
+		// the server drops the connection instead of answering
+		// (the transport's error itself, not a complaint about an empty message)
+		if err := dial(d, true, func(m []byte) []byte { return nil }); err == nil || strings.Contains(err.Error(), "shorter than its structure") {
+			t.Errorf("dialect %#x: a dropped connection gave %v, want the transport's error", d, err)
+		}
+		wantErr(t, "status", dial(d, true, func(m []byte) []byte { put32(m, 8, 0xC0000022); return m }), "NEGOTIATE")
+		wantErr(t, "truncated", dial(d, true, func(m []byte) []byte { return m[:64+10] }), "shorter than its structure")
+		wantErr(t, "another dialect", dial(d, true, func(m []byte) []byte { put16(m, 64+4, 0x0311); return m }), "which was not offered")
+		wantErr(t, "contexts", dial(d, true, func(m []byte) []byte { put16(m, 64+6, 1); return m }), "negotiate contexts")
+		wantErr(t, "does not sign", dial(d, true, func(m []byte) []byte { put16(m, 64+2, 0); return m }), "does not sign")
+		for _, sm := range []uint16{1, 2} {
+			if err := dial(d, true, func(m []byte) []byte { put16(m, 64+2, sm); return m }); err != nil {
+				t.Errorf("dialect %#x, security mode %d: %v", d, sm, err)
+			}
+		}
+		if err := dial(d, true, same); err != nil {
+			t.Errorf("dialect %#x: an honest answer was refused: %v", d, err)
+		}
+	}
+	// the capability that selects CCM is what the server leaves out, and the
+	// client then refuses unless it was told plain text is acceptable
+	noEnc := func(m []byte) []byte { put32(m, 64+24, binary.LittleEndian.Uint32(m[64+24:])&^0x40); return m }
+	for _, d := range []uint16{0x0300, 0x0302} {
+		wantErr(t, "no encryption", dial(d, false, noEnc), fssmb.ErrEncryptionRequired.Error())
+		if err := dial(d, true, noEnc); err != nil {
+			t.Errorf("dialect %#x: AllowUnencrypted was ignored: %v", d, err)
+		}
+	}
+	wantErr(t, "2.1 has no encryption", dial(0x0210, false, same), fssmb.ErrEncryptionRequired.Error())
 }
