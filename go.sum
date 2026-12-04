@@ -5,8 +5,8 @@ github.com/go-authn/directory v0.17.0 h1:Y8rk7wzT45Hc7oDDfwK53YH+bG+i4U83ZDxMRf4
 github.com/go-authn/directory v0.17.0/go.mod h1:+aKPTcGBp/0X+1JFX6EGd9wa/b4t+D9DbZ6X0jltbh4=
 github.com/go-authn/kdc v0.13.0 h1:qJeV9PfrvjXjSaoKsxgrSYm5V8x9SlXDDRzexsMng0U=
 github.com/go-authn/kdc v0.13.0/go.mod h1:a8d6FtthL7m3VCKAIkpV9EhW7Q0u0TMreqRSX49iFs4=
-github.com/go-authn/krb5 v0.6.0 h1:J9Cn9AkVJqjULyNG5cl7A3GeFGKgBjLz1rkyPX7hKtg=
-github.com/go-authn/krb5 v0.6.0/go.mod h1:ASGO67m1AqIztFlnb9X5Z1DNbkKeoUYWsv8y28LEcoE=
+github.com/go-authn/krb5 v0.6.2 h1:7icpHmQrME1LRHSdmV3+Osyf62DxGoBbMSoNZus6iNw=
+github.com/go-authn/krb5 v0.6.2/go.mod h1:ASGO67m1AqIztFlnb9X5Z1DNbkKeoUYWsv8y28LEcoE=
 github.com/go-filesystems/hostcopy v0.1.0 h1:eNOy7iGrEe7dGZQ+UhnXJraZsnT+Ht3pP3OIWy69Wq0=
 github.com/go-filesystems/hostcopy v0.1.0/go.mod h1:5HPox1vd9HgHm4tzbem2w3a/QxmM0gyxhFQmKBKMrKI=
 github.com/go-filesystems/inflight v0.7.0 h1:6ItsEp9YBYW8Kmj8h7FvuGkuaxZmY2+4iSqX8dT/Pdk=

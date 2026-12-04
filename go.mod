@@ -28,7 +28,7 @@ module github.com/go-filesystems/smb
 go 1.27.4
 
 require (
-	github.com/go-authn/krb5 v0.6.0
+	github.com/go-authn/krb5 v0.6.2
 	github.com/go-filesystems/hostcopy v0.1.0
 	github.com/go-filesystems/inflight v0.7.0
 	github.com/go-filesystems/interface v0.6.0

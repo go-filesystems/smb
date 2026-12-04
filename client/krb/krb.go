@@ -138,7 +138,7 @@ func (a *Authenticator) client() (*krb5.Client, error) {
 	if len(kdcs) == 0 {
 		return nil, fmt.Errorf("krb: krb5.conf has no kdc line for realm %s (dns_lookup_kdc is not followed)", a.realm)
 	}
-	cl, err := krb5.NewClient(krb5.ClientConfig{Realm: a.realm, KDCs: kdcs})
+	cl, err := krb5.NewClient(krb5.ClientConfig{Realm: a.realm, KDCs: kdcs, TCPOnly: a.conf.tcpOnly})
 	if err != nil {
 		return nil, fmt.Errorf("krb: %w", err)
 	}

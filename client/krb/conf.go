@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 )
 
@@ -18,6 +19,7 @@ const maxConf = 1 << 20
 type krbConf struct {
 	defaultRealm string
 	kdcs         map[string][]string
+	tcpOnly      bool // udp_preference_limit <= 1
 }
 
 // loadConfig reads the krb5.conf at path (empty: KRB5_CONFIG, then
@@ -84,6 +86,12 @@ func parseConfig(b []byte) *krbConf {
 		switch {
 		case section == "libdefaults" && len(stack) == 0 && name == "default_realm":
 			cfg.defaultRealm = val
+		case section == "libdefaults" && len(stack) == 0 && name == "udp_preference_limit":
+			// MIT: a request longer than the limit goes over TCP, so 1 is
+			// "always TCP", and so is 0.
+			if n, err := strconv.Atoi(val); err == nil && n <= 1 {
+				cfg.tcpOnly = true
+			}
 		case section == "realms" && len(stack) == 1 && name == "kdc" && val != "":
 			cfg.kdcs[stack[0]] = append(cfg.kdcs[stack[0]], val)
 		}
