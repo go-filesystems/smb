@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -114,7 +115,7 @@ func ccachePath() string {
 // loadCCache reads a credential cache (krb5.LoadCCache bounds its size and
 // never panics). Only FILE caches are supported.
 func loadCCache(path string) (*krb5.CCache, error) {
-	if strings.Contains(path, ":") && !strings.HasPrefix(path, "/") {
+	if strings.Contains(path, ":") && !filepath.IsAbs(path) {
 		return nil, fmt.Errorf("krb: credential cache %q: only FILE caches are supported", path)
 	}
 	cc, err := krb5.LoadCCache(path)
