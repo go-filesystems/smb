@@ -133,6 +133,46 @@ func TestCopyChunkLimits(t *testing.T) {
 	}
 }
 
+// A pipe, or a chunk list shorter than its count, is answered with the limits
+// (3.3.5.15.6), not a bare error: the limits are how a client adapts.
+func TestCopyChunkLimitsAnswerPipesAndTruncatedLists(t *testing.T) {
+	for name, set := range map[string]func(so, do *openFile, key [24]byte) []byte{
+		"a truncated list": func(_, _ *openFile, k [24]byte) []byte { return chunks(k, [3]uint64{0, 0, 1})[:40] },
+		"a pipe target":    func(_, do *openFile, k [24]byte) []byte { do.pipe = &pipe{}; return chunks(k, [3]uint64{0, 0, 1}) },
+		"a pipe source":    func(so, _ *openFile, k [24]byte) []byte { so.pipe = &pipe{}; return chunks(k, [3]uint64{0, 0, 1}) },
+	} {
+		c, so, do, key := pair(t, &wfile{data: make([]byte, 8)}, &wfile{})
+		out := c.copyChunk(header{sessionID: 7}, fsctlSrvCopyChunk, do, set(so, do, key))
+		if st := statusOf(t, out); st != statusInvalidParameter {
+			t.Fatalf("%s: status %#x", name, st)
+		}
+		if got := counts(out); got != [3]uint32{copyMaxChunks, copyMaxChunkSize, copyMaxTotal} {
+			t.Errorf("%s: no limits in the answer: %v", name, got)
+		}
+	}
+}
+
+// The wrap-around guards of the IOCTL and WRITE payload bounds hold at the
+// edge of int (a 32-bit build wraps offset+length where 64-bit does not).
+func TestPayloadBoundsDoNotWrap(t *testing.T) {
+	c, _, do, _ := pair(t, &wfile{}, &wfile{})
+	body := make([]byte, 56)
+	binary.LittleEndian.PutUint32(body[4:], fsctlSrvCopyChunk)
+	copy(body[8:], do.id[:])
+	binary.LittleEndian.PutUint32(body[24:], uint32(headerLen+56))
+	binary.LittleEndian.PutUint32(body[28:], 1<<31) // longer than the message
+	binary.LittleEndian.PutUint32(body[44:], 32)
+	msg := request(cmdIoctl, 0, body)
+	binary.LittleEndian.PutUint64(msg[offSessionID:], 7)
+	out, err := c.dispatch(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st := statusOf(t, out); st != statusInvalidParameter {
+		t.Fatalf("status %#x, want INVALID_PARAMETER", st)
+	}
+}
+
 func TestCopyChunkRefusals(t *testing.T) {
 	boom := errors.New("media error")
 	h := header{sessionID: 7}
@@ -147,7 +187,15 @@ func TestCopyChunkRefusals(t *testing.T) {
 		{"another session's source", func(_ *conn, so, _ *openFile, _ *[24]byte) []byte { so.session = 8; return nil }, statusObjectNameNotFound},
 		{"a read-only target", func(_ *conn, _, do *openFile, _ *[24]byte) []byte { do.ro = true; return nil }, statusMediaWriteProtected},
 		{"a directory", func(_ *conn, so, _ *openFile, _ *[24]byte) []byte { so.dir = true; return nil }, statusInvalidDeviceRequest},
-		{"a pipe", func(_ *conn, _, do *openFile, _ *[24]byte) []byte { do.pipe = &pipe{}; return nil }, statusInvalidDeviceRequest},
+		{"a pipe", func(_ *conn, _, do *openFile, _ *[24]byte) []byte { do.pipe = &pipe{}; return nil }, statusInvalidParameter},
+		{"a pipe as the source", func(_ *conn, so, _ *openFile, _ *[24]byte) []byte { so.pipe = &pipe{}; return nil }, statusInvalidParameter},
+		{"a directory as the target", func(_ *conn, _, do *openFile, _ *[24]byte) []byte { do.dir = true; return nil }, statusInvalidDeviceRequest},
+		{"an offset and length past int64 (source)", func(_ *conn, _, _ *openFile, k *[24]byte) []byte {
+			return chunks(*k, [3]uint64{1<<63 - 1, 0, 4})
+		}, statusInvalidParameter},
+		{"an offset and length past int64 (target)", func(_ *conn, _, _ *openFile, k *[24]byte) []byte {
+			return chunks(*k, [3]uint64{0, 1<<63 - 2, 4})
+		}, statusInvalidParameter},
 		{"no positional source", func(_ *conn, so, _ *openFile, _ *[24]byte) []byte { so.f = nil; return nil }, statusNotSupported},
 		{"no in-place target", func(_ *conn, _, do *openFile, _ *[24]byte) []byte { do.w = nil; return nil }, statusNotSupported},
 		{"a source range under another's exclusive lock", func(_ *conn, so, _ *openFile, _ *[24]byte) []byte {

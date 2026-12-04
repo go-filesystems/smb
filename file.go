@@ -439,7 +439,7 @@ func (c *conn) write(h header, body []byte, msg []byte) ([]byte, error) {
 	if of == nil {
 		return errorResponse(h, statusFileClosed), nil
 	}
-	if dataOff < 0 || length < 0 || dataOff+length > len(msg) {
+	if dataOff < 0 || length < 0 || length > len(msg) || dataOff > len(msg)-length {
 		return nil, fmt.Errorf("smb: the write payload is not inside the message")
 	}
 	// MS-SMB2 §3.3.5.13: an Offset past what a signed 64-bit file position

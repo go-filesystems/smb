@@ -49,7 +49,7 @@ func (c *conn) ioctl(h header, body []byte, msg []byte) ([]byte, error) {
 		if c.dialect == dialect311 {
 			return nil, errValidateOn311
 		}
-		if inOff < 0 || inLen < 24 || inOff+inLen > len(msg) {
+		if inOff < 0 || inLen < 24 || inLen > len(msg) || inOff > len(msg)-inLen {
 			return errorResponse(h, statusInvalidParameter), nil
 		}
 		in := msg[inOff : inOff+inLen]
@@ -91,7 +91,7 @@ func (c *conn) ioctl(h header, body []byte, msg []byte) ([]byte, error) {
 		if of == nil || of.pipe == nil {
 			return errorResponse(h, statusFileClosed), nil
 		}
-		if inOff < 0 || inLen < 0 || inOff+inLen > len(msg) {
+		if inOff < 0 || inLen < 0 || inLen > len(msg) || inOff > len(msg)-inLen {
 			return errorResponse(h, statusInvalidParameter), nil
 		}
 		reply := of.pipe.answer(c.srv, c.session(h).user, msg[inOff:inOff+inLen])
@@ -123,7 +123,7 @@ func (c *conn) ioctl(h header, body []byte, msg []byte) ([]byte, error) {
 		if of == nil {
 			return errorResponse(h, statusFileClosed), nil
 		}
-		if inOff < 0 || inLen < 0 || inOff+inLen > len(msg) {
+		if inOff < 0 || inLen < 0 || inLen > len(msg) || inOff > len(msg)-inLen {
 			return errorResponse(h, statusInvalidParameter), nil
 		}
 		// 3.3.5.15.6: a response that cannot hold the 12-byte answer is refused.

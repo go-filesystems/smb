@@ -6,6 +6,7 @@ package smb
 import (
 	"crypto/rand"
 	"encoding/binary"
+	"math"
 
 	"github.com/go-filesystems/hostcopy"
 )
@@ -54,7 +55,7 @@ func (c *conn) copyChunk(h header, code uint32, dst *openFile, in []byte) []byte
 	copy(key[:], in)
 	count := binary.LittleEndian.Uint32(in[24:])
 	if uint64(len(in)) < 32+uint64(count)*24 {
-		return errorResponse(h, statusInvalidParameter)
+		return c.copyLimits(h, code, dst)
 	}
 	type chunk struct {
 		src, dst int64
@@ -69,6 +70,11 @@ func (c *conn) copyChunk(h header, code uint32, dst *openFile, in []byte) []byte
 		// A zero-length chunk is refused with the limits too (3.3.5.15.6).
 		if ch.n == 0 || ch.n > copyMaxChunkSize || ch.src < 0 || ch.dst < 0 {
 			tooMuch = true
+		}
+		// An offset plus a length that leaves a signed 64-bit position is
+		// refused as WRITE refuses it, not summed into a negative size.
+		if ch.src > math.MaxInt64-int64(ch.n) || ch.dst > math.MaxInt64-int64(ch.n) {
+			return errorResponse(h, statusInvalidParameter)
 		}
 		total += uint64(ch.n)
 		chunks = append(chunks, ch)
@@ -92,6 +98,10 @@ func (c *conn) copyChunk(h header, code uint32, dst *openFile, in []byte) []byte
 	// 3.3.5.15.6: the source needs FILE_READ_DATA, the target FILE_WRITE_DATA or
 	// FILE_APPEND_DATA, and for FSCTL_SRV_COPYCHUNK (which reads the target to
 	// compare nothing, but is specified so) FILE_READ_DATA as well.
+	// A pipe is no file to copy between: the spec answers it with the limits.
+	if src.pipe != nil || dst.pipe != nil {
+		return c.copyLimits(h, code, dst)
+	}
 	if src.access&accReadData == 0 || dst.access&(accWriteData|accAppendData) == 0 ||
 		(code == fsctlSrvCopyChunk && dst.access&accReadData == 0) {
 		return errorResponse(h, statusAccessDenied)
@@ -99,7 +109,7 @@ func (c *conn) copyChunk(h header, code uint32, dst *openFile, in []byte) []byte
 	if dst.ro {
 		return errorResponse(h, statusMediaWriteProtected)
 	}
-	if src.dir || dst.dir || src.pipe != nil || dst.pipe != nil {
+	if src.dir || dst.dir {
 		return errorResponse(h, statusInvalidDeviceRequest)
 	}
 	if src.f == nil || dst.w == nil {

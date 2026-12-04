@@ -9,6 +9,8 @@ import (
 	"io"
 	"net"
 	"testing"
+
+	filesystem "github.com/go-filesystems/interface"
 )
 
 // readBody is the body of a READ: length, offset and file id at their places.
@@ -88,9 +90,17 @@ func TestAFailedReplyClosesTheConnection(t *testing.T) {
 	}
 }
 
+// panicFile is a file whose reads panic, on purpose.
+type panicFile struct{ filesystem.File }
+
+func (panicFile) ReadAt([]byte, int64) (int, error) { panic("deliberate panic in a READ") }
+
 func TestAPanicInARequestIsRecordedAndEndsTheConnection(t *testing.T) {
 	c, of := opened(t, &tinyFS{body: []byte("0123456789")}, "/file.txt", false)
-	of.share = nil // the READ dereferences it
+	// An explicit panic, not a nil dereference: under qemu (ppc64le) a nil
+	// dereference reports a garbage fault address and Go aborts instead of
+	// recovering.
+	of.f = panicFile{of.f}
 	out, err := c.runner(request(cmdRead, 1, readBody(of, 0, 4)))(nil)
 	if !errors.Is(err, errPanic) || out != nil {
 		t.Fatalf("runner = %v, %v", out, err)

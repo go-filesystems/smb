@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.22.2
+
+- **Server-side copy, review findings.**
+  - A SourceOffset or TargetOffset plus its length that leaves a signed 64-bit
+    position is STATUS_INVALID_PARAMETER, as for WRITE; it used to be summed
+    into a negative size and answered with success.
+  - A chunk list shorter than its ChunkCount, and a copy on or from a pipe, are
+    answered with the limits (3.3.5.15.6) instead of a bare error.
+  - The payload bounds of IOCTL and WRITE no longer add offset and length, which
+    wraps on 32-bit builds.
+- Tests: AES-128-CCM known answers (Wycheproof, 11-byte nonce, 16-byte tag), a
+  directory and an append-only target for copy, an explicit panic in the
+  in-flight test (a nil dereference aborts under qemu ppc64le). The coverage
+  CI step keeps its test output.
+
 ## v0.22.1
 
 - **Server-side copy now follows MS-SMB2 3.3.5.15.6 where it did not.**
