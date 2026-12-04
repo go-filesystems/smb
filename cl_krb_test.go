@@ -39,7 +39,7 @@ func (r *krbRig) ticketHolder(t *testing.T, who, spn string, kt interface{}) *kr
 	t.Helper()
 	start, end := time.Now().Add(-time.Minute), time.Now().Add(time.Hour)
 	tkt, key := mint(t, r.kt, who, spn, start, end)
-	return krb.New(krbClient(t, who, tkt, key, start, end))
+	return krbAuth(t, who, tkt, key, start, end)
 }
 
 func (r *krbRig) dialClient(ctx context.Context, a smbclient.Authenticator, o smbclient.Options) (*smbclient.Session, error) {
@@ -174,7 +174,7 @@ func TestClientKerberosRefusals(t *testing.T) {
 		other := keytabFor(t, "cifs/other.example.org", "another-secret")
 		start, end := time.Now().Add(-time.Minute), time.Now().Add(time.Hour)
 		tkt, key := mint(t, other, "alice", "cifs/other.example.org", start, end)
-		a := krb.New(krbClient(t, "alice", tkt, key, start, end))
+		a := krbAuth(t, "alice", tkt, key, start, end)
 		a.SPN = "cifs/other.example.org"
 		_, err := r.dialClient(ctx10(t), a, opt)
 		wantAuth(t, err)
@@ -225,7 +225,7 @@ func TestClientKerberosRefusals(t *testing.T) {
 		now := time.Now()
 		start, end := now.Add(-time.Hour), now.Add(-10*time.Minute)
 		tkt, key := mint(t, r.kt, "alice", krbSPN, start, end)
-		cl := krbClient(t, "alice", tkt, key, start, end)
+		cl := gokrbClient(t, "alice", tkt, key, start, end)
 		in := &forced{cl: cl, tkt: &tkt, key: &key}
 		if s, err := dialGSS(t, r, in); err == nil {
 			s.Logoff(ctx10(t))

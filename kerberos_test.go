@@ -29,6 +29,7 @@ import (
 	"github.com/jcmturner/gokrb5/v8/spnego"
 	"github.com/jcmturner/gokrb5/v8/types"
 
+	"github.com/go-authn/krb5"
 	fssmb "github.com/go-filesystems/smb"
 	"github.com/go-filesystems/smb/client/krb"
 )
@@ -73,8 +74,10 @@ func mint(t *testing.T, kt *keytab.Keytab, who, spn string, start, end time.Time
 	return tkt, key
 }
 
-// krbClient is a gokrb5 client whose credential cache holds the one ticket.
-func krbClient(t *testing.T, who string, tkt messages.Ticket, key types.EncryptionKey, start, end time.Time) *client.Client {
+// gokrbClient is a gokrb5 client whose credential cache holds the one ticket. It
+// builds an AP-REQ from a ticket go-authn/krb5 refuses to use (an expired one),
+// so that the acceptor's own refusal is tested.
+func gokrbClient(t *testing.T, who string, tkt messages.Ticket, key types.EncryptionKey, start, end time.Time) *client.Client {
 	t.Helper()
 	cname := types.NewPrincipalName(nametype.KRB_NT_PRINCIPAL, who)
 	tgsKt := keytabFor(t, "krbtgt/"+krbRealm, "tgs-secret")
@@ -102,6 +105,36 @@ func krbClient(t *testing.T, who string, tkt messages.Ticket, key types.Encrypti
 		t.Fatal(err)
 	}
 	return cl
+}
+
+// krbAuth is a go-authn/krb5 Authenticator whose credential cache holds the one
+// ticket. Its client points at a KDC that is never contacted: the ticket is
+// cached, so there is no TGS exchange.
+func krbAuth(t *testing.T, who string, tkt messages.Ticket, key types.EncryptionKey, start, end time.Time) *krb.Authenticator {
+	t.Helper()
+	b, err := tkt.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := krb5.PrincipalName{Realm: krbRealm, NameType: 1, Name: []string{who}}
+	cred := krb5.Credential{
+		Client:    client,
+		Server:    krb5.PrincipalName{Realm: krbRealm, NameType: 2, Name: tkt.SName.NameString},
+		Key:       krb5.Key{EType: key.KeyType, Value: key.KeyValue},
+		AuthTime:  start,
+		StartTime: start,
+		EndTime:   end,
+		RenewTill: end,
+		Ticket:    b,
+	}
+	cl, err := krb5.NewClient(krb5.ClientConfig{Realm: krbRealm, KDCs: []string{"127.0.0.1:1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &krb.Authenticator{
+		Client:  cl,
+		Tickets: &krb5.CCache{Version: 4, Default: client, Credentials: []krb5.Credential{cred}},
+	}
 }
 
 // testAcceptor is the keytab-backed Acceptor an embedder writes, over gokrb5. It
