@@ -4,6 +4,8 @@ github.com/go-authn/directory v0.27.0 h1:N/bNF+R5fmWxoSeIWA+BUwfy1CvMXMUDpW2mJmc
 github.com/go-authn/directory v0.27.0/go.mod h1:c6mJat0ej8OKnwttaAnGZvOjdRvTt85irhiYDzNQeC8=
 github.com/go-authn/kdc v0.13.0 h1:qJeV9PfrvjXjSaoKsxgrSYm5V8x9SlXDDRzexsMng0U=
 github.com/go-authn/kdc v0.13.0/go.mod h1:a8d6FtthL7m3VCKAIkpV9EhW7Q0u0TMreqRSX49iFs4=
+github.com/go-authn/krb5 v0.6.2 h1:7icpHmQrME1LRHSdmV3+Osyf62DxGoBbMSoNZus6iNw=
+github.com/go-authn/krb5 v0.6.2/go.mod h1:ASGO67m1AqIztFlnb9X5Z1DNbkKeoUYWsv8y28LEcoE=
 github.com/go-authn/ldap v0.15.0 h1:ngoPn8r7t8LwIJ7Ak6NCVjsfIx8E8A5fbHm67qRj5VA=
 github.com/go-authn/ldap v0.15.0/go.mod h1:fvdKXVPH1+xXd5i/RN5GWTjy9UKs+CnaQDr23ociaTc=
 github.com/go-filesystems/hostcopy v0.1.0 h1:eNOy7iGrEe7dGZQ+UhnXJraZsnT+Ht3pP3OIWy69Wq0=
@@ -15,8 +17,9 @@ github.com/go-filesystems/interface v0.6.0/go.mod h1:u9v8mvapNV8djzObwCECdyd2g6J
 github.com/gorilla/securecookie v1.1.1/go.mod h1:ra0sb63/xPlUeL+yeDciTfxMRAA+MP+HVt/4epWDjd4=
 github.com/gorilla/sessions v1.2.1/go.mod h1:dk2InVEVJ0sfLlnXv9EAgkf6ecYs/i80K/zI+bUmuGM=
 github.com/hashicorp/go-uuid v1.0.2/go.mod h1:6SBZvOh/SIDV7/2o3Jml5SYk/TvGqwFJ/bN7x4byOro=
-github.com/hashicorp/go-uuid v1.0.3 h1:2gKiV6YVmrJ1i2CKKa9obLvRieoRGviZFL26PcT/Co8=
 github.com/hashicorp/go-uuid v1.0.3/go.mod h1:6SBZvOh/SIDV7/2o3Jml5SYk/TvGqwFJ/bN7x4byOro=
+github.com/hashicorp/go-uuid v1.0.4 h1:ZrN80XjMzpRYk+2FxMDy2A2zz0d5QjJ7GMFSkZLj12A=
+github.com/hashicorp/go-uuid v1.0.4/go.mod h1:x2Ds7vSkQ2n/yQj8Synnxmt0zt1l26uCAjxIhChisLU=
 github.com/inconshreveable/mousetrap v1.1.0 h1:wN+x4NVGpMsO7ErUn/mUI3vEoE6Jt13X2s0bqwp9tc8=
 github.com/inconshreveable/mousetrap v1.1.0/go.mod h1:vpF70FUmC8bwa3OWnCshd2FqLfsEA9PFc4w1p2J65bw=
 github.com/jcmturner/aescts/v2 v2.0.0 h1:9YKLH6ey7H4eDBXW8khjYslgyqG2xZikXP0EQFKrle8=

@@ -238,24 +238,37 @@ engine supports NTLMv2 and, since v0.21.1, Kerberos (below); any other custom
 `client.Authenticator` works on it too, through its `Initiator`. The tables
 below compare the engine with go-smb2 v0.1.1 and are **historical**.
 
-### Kerberos on the in-house engine (v0.21.1)
+### Kerberos on the in-house engine (v0.21.1, go-authn/krb5 since v0.23.0)
 
 The SPNEGO exchange is driven by any `client.Initiator`, over several legs,
 with the mechListMIC checked and the session key taken from the initiator.
 Package `client/krb` is the Kerberos `Authenticator` (a separate package, so
-the core module has no Kerberos dependency): `krb.FromCCache(path, krb5conf)`,
-`krb.FromKeytab(keytab, user, realm, krb5conf)` or `krb.New(gokrb5Client)`; the
-SPN is `cifs/<host>`.
+the core module has no Kerberos dependency; it uses
+[go-authn/krb5](https://github.com/go-authn/krb5), not gokrb5):
+`krb.FromCCache(path, krb5conf)`, `krb.FromKeytab(keytab, user, realm,
+krb5conf)` or `krb.New(cl, tgt)` with a `*krb5.Client` and its TGT; the SPN is
+`cifs/<host>`.
+
+Limits of that client: there is no DNS SRV lookup, so each realm of the
+`krb5.conf` needs a `kdc =` line; `udp_preference_limit` is honoured (a value
+of 1 or less makes this client use TCP only; MIT krb5 tries TCP first and may
+fall back to UDP); `ParseCCache` is gone, the ccache is read by
+`FromCCache`.
 
 ```go
 a, _ := krb.FromCCache("", "") // KRB5CCNAME
 ses, err := client.Dial(ctx, target, client.Options{Auth: a})
 ```
 
-Tested against the in-repo server, against a go-authn/kdc v0.13.0, and against
-Samba 4.22.11 with an MIT krb5 KDC 1.21.3 (signed and encrypted; a wrong
-server key is refused with `STATUS_LOGON_FAILURE`): `SMB_INTEROP=1 go test .`
-in `interop/` (needs docker). Heimdal is not tested.
+Tested against the in-repo server, against a go-authn/kdc, and against
+Samba 4.22.11 with an MIT krb5 KDC 1.21.3, for `aes128-cts-hmac-sha1-96` and
+`aes256-cts-hmac-sha1-96` (ccache, keytab, SMB encryption required; a wrong
+server key is refused with `STATUS_LOGON_FAILURE`; go-authn/krb5 v0.6.2):
+`SMB_INTEROP=1 go test .` in `interop/` (`SMB_INTEROP_ENGINE=podman` for
+podman, rootless works). A Samba AD DC as KDC is an opt-in case,
+`SMB_INTEROP_ADDC=1`, which needs a rootful engine: Samba 4.22 cannot
+provision a DC under rootless podman, so that case has **not** been run to
+completion. Heimdal is not tested.
 
 **Session setup time.** One setup (TCP connect, negotiate, Kerberos
 SESSION_SETUP, tree connect, close) over loopback to the in-repo server, with a

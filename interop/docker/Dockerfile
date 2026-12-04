@@ -4,5 +4,5 @@
 FROM debian:trixie
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
- && apt-get install -y --no-install-recommends samba krb5-kdc krb5-admin-server krb5-user \
+ && apt-get install -y --no-install-recommends samba samba-ad-dc samba-ad-provision smbclient ldb-tools krb5-kdc krb5-admin-server krb5-user \
  && rm -rf /var/lib/apt/lists/*

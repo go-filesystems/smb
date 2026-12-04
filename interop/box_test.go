@@ -20,7 +20,9 @@ import (
 // to accept; Samba (smbd 4.22) is a second implementation of [MS-SMB2] and of
 // the Kerberos mechanism of RFC 4121, and the MIT KDC a second one of RFC 4120.
 //
-// The tests need Docker and run only with SMB_INTEROP=1.
+// The tests need a container engine and run only with SMB_INTEROP=1. The
+// engine is docker, or whatever SMB_INTEROP_ENGINE names (podman, rootless,
+// takes the same arguments).
 
 const (
 	host  = "smb.example.test"
@@ -36,9 +38,17 @@ func needInterop(t testing.TB) {
 	if os.Getenv("SMB_INTEROP") != "1" {
 		t.Skip("set SMB_INTEROP=1 to run against Samba and an MIT KDC in containers (Docker)")
 	}
-	if _, err := exec.LookPath("docker"); err != nil {
-		t.Skip("docker is not installed")
+	if _, err := exec.LookPath(engine()); err != nil {
+		t.Skipf("%s is not installed", engine())
 	}
+}
+
+// engine is the container CLI the tests run.
+func engine() string {
+	if e := os.Getenv("SMB_INTEROP_ENGINE"); e != "" {
+		return e
+	}
+	return "docker"
 }
 
 type out struct {
@@ -51,7 +61,7 @@ func (o out) String() string { return strings.TrimSpace(o.stdout + o.stderr) }
 // docker runs the docker CLI. A command that runs and fails is not an error:
 // its code says so.
 func docker(ctx context.Context, stdin []byte, args ...string) (out, error) {
-	cmd := exec.CommandContext(ctx, "docker", args...)
+	cmd := exec.CommandContext(ctx, engine(), args...)
 	var so, se bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &so, &se
 	if stdin != nil {
@@ -89,6 +99,14 @@ type box struct {
 	t        testing.TB
 	name     string
 	SMB, KDC string // host:port on 127.0.0.1
+	etype    string // MIT KDC key type; empty = aes256-cts-hmac-sha1-96
+}
+
+func (b *box) enctype() string {
+	if b.etype == "" {
+		return "aes256-cts-hmac-sha1-96"
+	}
+	return b.etype
 }
 
 func newBox(t testing.TB) *box {
@@ -212,7 +230,11 @@ const serverKrb5Conf = `[libdefaults]
   smb.example.test = EXAMPLE.TEST
 `
 
-const kdcConf = `[kdcdefaults]
+// kdcEnctype is the one key type the MIT KDC makes keys of (the box's
+// supported_enctypes), set by the test before serve: aes128-cts-hmac-sha1-96 or
+// aes256-cts-hmac-sha1-96.
+func kdcConf(enctype string) string {
+	return fmt.Sprintf(`[kdcdefaults]
   kdc_ports = 88
   kdc_tcp_ports = 88
 
@@ -222,8 +244,10 @@ const kdcConf = `[kdcdefaults]
     key_stash_file = /etc/krb5kdc/.k5.EXAMPLE.TEST
     max_life = 10h 0m 0s
     max_renewable_life = 7d 0h 0m 0s
+    supported_enctypes = %s:normal
   }
-`
+`, enctype)
+}
 
 // serve installs the user, the share, the user map and the keytab, and starts
 // smbd. With a nil keytab the box also becomes the KDC of the realm and the
@@ -238,7 +262,7 @@ func (b *box) serve(ctx context.Context, keytab []byte) {
 	b.write(ctx, "/srv/"+share+"/hello.txt", "644", []byte("hello\n"))
 	b.write(ctx, "/etc/samba/usermap", "644", []byte(user+" = "+user+"@"+realm+"\n"))
 	if keytab == nil {
-		b.write(ctx, "/etc/krb5kdc/kdc.conf", "644", []byte(kdcConf))
+		b.write(ctx, "/etc/krb5kdc/kdc.conf", "644", []byte(kdcConf(b.enctype())))
 		b.must(ctx, nil, "kdb5_util", "create", "-s", "-r", realm, "-P", "master-"+pass)
 		b.must(ctx, nil, "kadmin.local", "-q", "addprinc -pw "+pass+" "+user)
 		b.must(ctx, nil, "kadmin.local", "-q", "addprinc -randkey cifs/"+host)

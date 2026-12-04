@@ -15,8 +15,12 @@ import (
 // dial opens a session on the published port of the box, naming the server
 // smb.example.test so the SPN is cifs/smb.example.test.
 func dial(ctx context.Context, b *box, a smbclient.Authenticator, allowUnenc bool) (*smbclient.Session, error) {
+	return dialShare(ctx, b, a, allowUnenc, share)
+}
+
+func dialShare(ctx context.Context, b *box, a smbclient.Authenticator, allowUnenc bool, sh string) (*smbclient.Session, error) {
 	_, port, _ := net.SplitHostPort(b.SMB)
-	return smbclient.Dial(ctx, smbclient.Target{Host: host, Port: port, Share: share}, smbclient.Options{
+	return smbclient.Dial(ctx, smbclient.Target{Host: host, Port: port, Share: sh}, smbclient.Options{
 		Auth:             a,
 		AllowUnencrypted: allowUnenc,
 		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
@@ -54,8 +58,16 @@ func hostFile(t *testing.T, name string, data []byte) string {
 	return p
 }
 
+// TestSambaKerberos runs the MIT KDC case once per AES key type.
 func TestSambaKerberos(t *testing.T) {
+	for _, et := range []string{"aes128-cts-hmac-sha1-96", "aes256-cts-hmac-sha1-96"} {
+		t.Run(et, func(t *testing.T) { sambaKerberos(t, et) })
+	}
+}
+
+func sambaKerberos(t *testing.T, etype string) {
 	b := newBox(t)
+	b.etype = etype
 	ctx := ctxMin(t)
 	b.serve(ctx, nil)
 	t.Logf("tested: %s", b.versions(ctx))

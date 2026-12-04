@@ -7,8 +7,7 @@ import (
 
 	"github.com/go-authn/directory"
 	"github.com/go-authn/kdc"
-	gclient "github.com/jcmturner/gokrb5/v8/client"
-	"github.com/jcmturner/gokrb5/v8/config"
+	"github.com/go-authn/krb5"
 	"github.com/jcmturner/gokrb5/v8/keytab"
 
 	"github.com/go-filesystems/smb/client/krb"
@@ -62,11 +61,15 @@ func TestSambaWithGoAuthnKDC(t *testing.T) {
 	ctx := ctxMin(t)
 	b.serve(ctx, kt)
 
-	cfg, err := config.Load(clientKrb5Conf(t, ln.Addr().String()))
+	cl, err := krb5.NewClient(krb5.ClientConfig{Realm: realm, KDCs: []string{ln.Addr().String()}, TCPOnly: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := krb.New(gclient.NewWithPassword(user, realm, pass, cfg))
+	tgt, err := cl.TGTWithPassword(ctx, user+"@"+realm, pass)
+	if err != nil {
+		t.Fatalf("AS exchange with go-authn/kdc: %v", err)
+	}
+	a := krb.New(cl, tgt)
 
 	for _, enc := range []bool{false, true} {
 		name, mode := "signed", "off"
