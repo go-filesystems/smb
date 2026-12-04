@@ -2,6 +2,8 @@ package smb
 
 import (
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
 	"encoding/asn1"
 	"encoding/binary"
 	"errors"
@@ -74,6 +76,93 @@ func OfferAES256(o ClientOptions) ClientOptions {
 func OfferAES128(o ClientOptions) ClientOptions {
 	o.ciphers = []uint16{cipherAES128GCM, cipherAES128CCM}
 	return o
+}
+
+// OfferDialect makes the client offer the one dialect d (0x0210, 0x0300 or
+// 0x0302) and keep its session key, so an end-to-end test of a pre-3.1.1
+// dialect can derive every key itself and check the wire against them.
+func OfferDialect(o ClientOptions, d uint16) ClientOptions {
+	o.dialect, o.keepKey = d, true
+	return o
+}
+
+// SessionKey is the key OfferDialect kept; SigningKey the one the client signs with.
+func (c *ClientConn) SessionKey() []byte { return c.kdfKey }
+func (c *ClientConn) SigningKey() []byte { return c.signKey }
+
+// NewCCM is the server's AES-CCM, 11-byte nonce and 16-byte tag, for a test that
+// opens a captured TRANSFORM_HEADER message with keys it derived itself.
+func NewCCM(key []byte) (cipher.AEAD, error) {
+	b, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	return newCCM(b, 11, 16)
+}
+
+// TestOpenID opens p with the given access mask and disposition (1 open, 2
+// create, 5 overwrite-if) and returns the raw FileId, which the in-house client
+// never shows.
+func (s *ClientShare) TestOpenID(ctx context.Context, p string, access, disp uint32) ([16]byte, error) {
+	cr, err := s.open(ctx, p, access|accSynchronize, 0x80, disp, optNonDirectory)
+	return cr.id, err
+}
+
+// TestCloseID closes a handle TestOpenID returned.
+func (s *ClientShare) TestCloseID(ctx context.Context, id [16]byte) error {
+	return s.closeID(ctx, id)
+}
+
+// TestIoctl sends an IOCTL with the given input and MaxOutputResponse and returns
+// the status and the OUTPUT bytes of the answer (nil when it carries none), even
+// for a status that is an error: the limits of a refused COPYCHUNK travel there.
+func (s *ClientShare) TestIoctl(ctx context.Context, code uint32, id [16]byte, in []byte, maxOut uint32) (uint32, []byte, error) {
+	body := make([]byte, 56, 56+len(in))
+	binary.LittleEndian.PutUint16(body[0:], 57)
+	binary.LittleEndian.PutUint32(body[4:], code)
+	copy(body[8:], id[:])
+	binary.LittleEndian.PutUint32(body[24:], headerLen+56)
+	binary.LittleEndian.PutUint32(body[28:], uint32(len(in)))
+	binary.LittleEndian.PutUint32(body[44:], maxOut)
+	binary.LittleEndian.PutUint32(body[48:], 1) // SMB2_0_IOCTL_IS_FSCTL
+	r, err := s.c.roundTrip(ctx, cmdIoctl, s.tid, creditCharge(max(len(in), int(maxOut))), append(body, in...), nil, false)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer r.release()
+	var out []byte
+	if rb := r.msg[headerLen:]; len(rb) >= 48 && binary.LittleEndian.Uint16(rb) == 49 {
+		off, n := int(binary.LittleEndian.Uint32(rb[32:])), int(binary.LittleEndian.Uint32(rb[36:]))
+		if off >= headerLen && off+n <= len(r.msg) {
+			out = append([]byte(nil), r.msg[off:off+n]...)
+		}
+	}
+	return r.h.status, out, nil
+}
+
+// TestValidateNegotiate sends FSCTL_VALIDATE_NEGOTIATE_INFO ([MS-SMB2] 2.2.31.4)
+// for what this connection offered, with the client GUID changed when tamper is
+// set, and returns the server's capabilities, GUID, security mode and dialect.
+func (s *ClientShare) TestValidateNegotiate(ctx context.Context, tamper bool) (caps uint32, guid [16]byte, secMode, dialect uint16, err error) {
+	in := make([]byte, 24, 26)
+	binary.LittleEndian.PutUint32(in[0:], s.c.negCaps)
+	g := s.c.negGuid
+	if tamper {
+		g[0] ^= 0xFF
+	}
+	copy(in[4:], g[:])
+	binary.LittleEndian.PutUint16(in[20:], signingEnabled|signingRequired)
+	binary.LittleEndian.PutUint16(in[22:], 1)
+	in = binary.LittleEndian.AppendUint16(in, s.c.dialect)
+	st, out, err := s.TestIoctl(ctx, 0x00140204, [16]byte{0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}, in, 24)
+	if err != nil {
+		return 0, guid, 0, 0, err
+	}
+	if st != statusSuccess || len(out) != 24 {
+		return 0, guid, 0, 0, &StatusError{"VALIDATE_NEGOTIATE_INFO", st}
+	}
+	copy(guid[:], out[4:20])
+	return binary.LittleEndian.Uint32(out[0:]), guid, binary.LittleEndian.Uint16(out[20:]), binary.LittleEndian.Uint16(out[22:]), nil
 }
 
 // ParseNegTokenResp exposes the NegTokenResp parser to the fuzz target.

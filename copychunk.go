@@ -46,7 +46,9 @@ func (c *conn) resumeKey(h header, of *openFile) []byte {
 // copyChunk answers FSCTL_SRV_COPYCHUNK and _WRITE, sent on the target.
 func (c *conn) copyChunk(h header, code uint32, dst *openFile, in []byte) []byte {
 	if len(in) < 32 {
-		return errorResponse(h, statusInvalidParameter)
+		// 3.3.5.15.6: an input too short to be a SRV_COPYCHUNK_COPY is refused
+		// the way a request over the limits is, with the limits.
+		return c.copyLimits(h, code, dst)
 	}
 	var key [24]byte
 	copy(key[:], in)
@@ -64,20 +66,15 @@ func (c *conn) copyChunk(h header, code uint32, dst *openFile, in []byte) []byte
 	for i := range min(count, copyMaxChunks) {
 		b := in[32+24*i:]
 		ch := chunk{int64(binary.LittleEndian.Uint64(b)), int64(binary.LittleEndian.Uint64(b[8:])), binary.LittleEndian.Uint32(b[16:])}
-		if ch.n > copyMaxChunkSize || ch.src < 0 || ch.dst < 0 {
+		// A zero-length chunk is refused with the limits too (3.3.5.15.6).
+		if ch.n == 0 || ch.n > copyMaxChunkSize || ch.src < 0 || ch.dst < 0 {
 			tooMuch = true
 		}
 		total += uint64(ch.n)
 		chunks = append(chunks, ch)
 	}
 	if tooMuch || total > copyMaxTotal {
-		// The limits go back in the three fields, which is how a client
-		// learns them (the Linux client lowers its own from these).
-		out := make([]byte, 12)
-		binary.LittleEndian.PutUint32(out[0:], copyMaxChunks)
-		binary.LittleEndian.PutUint32(out[4:], copyMaxChunkSize)
-		binary.LittleEndian.PutUint32(out[8:], copyMaxTotal)
-		return ioctlResponse(h, code, out, dst.id, statusInvalidParameter)
+		return c.copyLimits(h, code, dst)
 	}
 
 	// The source is an open of THIS session: a key from another session's
@@ -91,6 +88,13 @@ func (c *conn) copyChunk(h header, code uint32, dst *openFile, in []byte) []byte
 	}
 	if src == nil {
 		return errorResponse(h, statusObjectNameNotFound)
+	}
+	// 3.3.5.15.6: the source needs FILE_READ_DATA, the target FILE_WRITE_DATA or
+	// FILE_APPEND_DATA, and for FSCTL_SRV_COPYCHUNK (which reads the target to
+	// compare nothing, but is specified so) FILE_READ_DATA as well.
+	if src.access&accReadData == 0 || dst.access&(accWriteData|accAppendData) == 0 ||
+		(code == fsctlSrvCopyChunk && dst.access&accReadData == 0) {
+		return errorResponse(h, statusAccessDenied)
 	}
 	if dst.ro {
 		return errorResponse(h, statusMediaWriteProtected)
@@ -139,6 +143,44 @@ func (c *conn) copyChunk(h header, code uint32, dst *openFile, in []byte) []byte
 	binary.LittleEndian.PutUint32(out[0:], written)
 	binary.LittleEndian.PutUint32(out[8:], uint32(bytes)) // ChunkBytesWritten stays zero
 	return ioctlResponse(h, code, out, dst.id, statusSuccess)
+}
+
+// copyLimits is the refusal that carries the limits in the three fields, which
+// is how a client learns them (the Linux client lowers its own from these).
+func (c *conn) copyLimits(h header, code uint32, dst *openFile) []byte {
+	out := make([]byte, 12)
+	binary.LittleEndian.PutUint32(out[0:], copyMaxChunks)
+	binary.LittleEndian.PutUint32(out[4:], copyMaxChunkSize)
+	binary.LittleEndian.PutUint32(out[8:], copyMaxTotal)
+	return ioctlResponse(h, code, out, dst.id, statusInvalidParameter)
+}
+
+// The access bits a server-side copy reads, and the generic ones CREATE maps
+// onto them ([MS-SMB2] 2.2.13.1, [MS-FSCC] 2.4 generic mappings).
+const (
+	accAppendData    = 0x00000004
+	accMaximum       = 0x02000000
+	accGenericAll    = 0x10000000
+	accGenericWrite  = 0x40000000
+	accGenericRead   = 0x80000000
+	accAllSpecific   = 0x001F01FF
+	accGenericWriteM = accWriteData | accAppendData | 0x100 | 0x00020000
+)
+
+// grantedAccess is what a handle may do for a DesiredAccess: the generic and
+// MAXIMUM_ALLOWED bits expanded, the specific ones kept.
+func grantedAccess(desired uint32) uint32 {
+	g := desired
+	if desired&(accMaximum|accGenericAll) != 0 {
+		g |= accAllSpecific
+	}
+	if desired&accGenericRead != 0 {
+		g |= accReadData | 0x80 | 0x20000
+	}
+	if desired&accGenericWrite != 0 {
+		g |= accGenericWriteM
+	}
+	return g
 }
 
 // copyStopped reports a copy that failed partway, with what it had done.
