@@ -108,6 +108,13 @@ func (s *ClientShare) TestOpenID(ctx context.Context, p string, access, disp uin
 	return cr.id, err
 }
 
+// TestOpenDirID opens an existing directory with the access mask given and
+// returns its raw FileId.
+func (s *ClientShare) TestOpenDirID(ctx context.Context, p string, access uint32) ([16]byte, error) {
+	cr, err := s.open(ctx, p, access|accSynchronize, 0, dispOpen, optDirectory)
+	return cr.id, err
+}
+
 // TestCloseID closes a handle TestOpenID returned.
 func (s *ClientShare) TestCloseID(ctx context.Context, id [16]byte) error {
 	return s.closeID(ctx, id)

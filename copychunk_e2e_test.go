@@ -282,6 +282,27 @@ func TestServerSideCopyLimitsAndRefusals(t *testing.T) {
 	if err := e.sh.TestMkdir(e.ctx, "d"); err != nil {
 		t.Fatal(err)
 	}
+	dirID, err := e.sh.TestOpenDirID(e.ctx, "d", accRead|accWrite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const stInvalidDevice = 0xC0000010
+	if st, _, err := e.sh.TestIoctl(e.ctx, fsctlCopyChunk, dirID, srvCopy(key, [3]uint64{0, 0, 1}), 12); err != nil || st != stInvalidDevice {
+		t.Errorf("a directory as the target: status %#x %v, want INVALID_DEVICE_REQUEST", st, err)
+	}
+	// An append-only target is writable for COPYCHUNK_WRITE (which reads nothing
+	// of it) and refused for COPYCHUNK, which wants FILE_READ_DATA as well.
+	const accAppend = 0x4
+	apID, err := e.sh.TestOpenID(e.ctx, "dst.bin", accAppend, dispOpenExist)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st, _, err := e.sh.TestIoctl(e.ctx, fsctlCopyChunk, apID, srvCopy(key, [3]uint64{0, 0, 1}), 12); err != nil || st != stAccessDenied {
+		t.Errorf("append-only target, COPYCHUNK: status %#x %v, want ACCESS_DENIED", st, err)
+	}
+	if st, _, err := e.sh.TestIoctl(e.ctx, fsctlCopyWrite, apID, srvCopy(key, [3]uint64{0, 0, 1}), 12); err != nil || st != stSuccess {
+		t.Errorf("append-only target, COPYCHUNK_WRITE: status %#x %v, want success", st, err)
+	}
 	e.sh.TestCloseID(e.ctx, srcID)
 }
 

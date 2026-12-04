@@ -84,7 +84,7 @@ jobs:
           FLOOR=93.0
           # -coverpkg: the client's end-to-end tests live in the root package,
           # beside the server they drive, and must count for the client.
-          go test -coverpkg=./... -coverprofile=cover.out ./... >/dev/null
+          go test -coverpkg=./... -coverprofile=cover.out ./...
           go tool cover -func=cover.out
           cov=$(go tool cover -func=cover.out | tail -1 | awk '{print $3}' | tr -d '%')
           echo "coverage: ${cov}%  floor: ${FLOOR}%  standard: 100%"
