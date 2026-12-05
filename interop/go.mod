@@ -6,9 +6,9 @@ go 1.27.4
 
 require (
 	github.com/go-authn/directory v0.27.0
-	github.com/go-authn/kdc v0.13.0
+	github.com/go-authn/kdc v0.13.2
 	github.com/go-authn/krb5 v0.6.2
-	github.com/go-filesystems/smb v0.22.0
+	github.com/go-filesystems/smb v0.23.0
 	github.com/jcmturner/gokrb5/v8 v8.4.4
 )
 
