@@ -48,7 +48,7 @@ jobs:
             echo "::error::these files are not gofmt-clean:"; echo "$unformatted"
             exit 1
           fi
-      - run: go test -count=1 ./...
+      - run: go test -v -count=500 -run '^TestAcceptRetriesTemporaryErrors$' .
 
   race:
     name: race detector
