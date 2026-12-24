@@ -25,10 +25,10 @@ module github.com/go-filesystems/smb
 // github-actions manager maintains the CI pin and its gomod manager SEES this
 // directive while proposing nothing for it. Of the three pins, the only one a
 // consumer honours is the unwatched one.
-go 1.27.4
+go 1.27.5
 
 require (
-	github.com/go-authn/krb5 v0.6.2
+	github.com/go-authn/krb5 v0.6.3
 	github.com/go-filesystems/hostcopy v0.1.0
 	github.com/go-filesystems/inflight v0.8.3
 	github.com/go-filesystems/interface v0.6.0
